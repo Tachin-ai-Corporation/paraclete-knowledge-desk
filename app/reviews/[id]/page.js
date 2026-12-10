@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { useCopilot } from '@/components/CopilotContext.jsx';
+import { categoryInfo, layerInfo } from '@/lib/kb/ui-meta.js';
 
 export default function ReviewDetailPage() {
   const params = useParams();
@@ -55,9 +56,10 @@ export default function ReviewDetailPage() {
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
-      setMsg(decision === 'request_revision' ? 'Sent back to Curator for revision.' : 'Decision recorded and synced.');
+      setMsg(decision === 'request_revision' ? 'Sent back to Curator for revision.' : 'Approved and published to Company Knowledge.');
       setNote('');
       await load();
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
     } catch (e) {
       setErr(e.message);
     } finally {
@@ -72,14 +74,22 @@ export default function ReviewDetailPage() {
     return err ? <div className="alert alert-danger">{err}</div> : <p className="muted">Loading review…</p>;
   }
 
+  const lInfo = layerInfo(proposal.knowledgeLayer || (rev.actionType === 'publish_pulse_update' ? 'pulse' : 'core'));
+  const cInfo = categoryInfo(proposal.category);
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12 }}>
+    <div className="kd-stack">
+      <div className="kd-hero">
         <div>
-          <div className="muted" style={{ fontSize: '0.82rem' }}>
-            <Link href="/inbox">← Inbox</Link> · {rev.actionType} · Status: <strong>{rev.status}</strong>
+          <div className="kd-row" style={{ gap: 6, marginBottom: 6 }}>
+            <Link href="/inbox" className="btn btn-ghost btn-xs">← Inbox</Link>
+            <span className={`pill ${lInfo.pillClass}`}>{lInfo.label}</span>
+            <span className={`pill ${cInfo.pillClass}`}>{cInfo.shortLabel}</span>
+            <span className={`pill ${rev.status === 'decided' ? 'pill-running' : 'pill-busy'}`}>
+              {rev.status === 'decided' ? 'Published' : 'Ready for Decision'}
+            </span>
           </div>
-          <h1 style={{ fontSize: '1.45rem', marginTop: 4 }}>{rev.title}</h1>
+          <h1>{rev.title}</h1>
         </div>
         <button
           type="button"
@@ -90,68 +100,21 @@ export default function ReviewDetailPage() {
         </button>
       </div>
 
-      {msg && <div className="alert">{msg}</div>}
+      {msg && <div className="alert alert-success">{msg}</div>}
       {err && <div className="alert alert-danger">{err}</div>}
 
-      <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <h2 style={{ fontSize: '1.05rem' }}>Curator Rationale &amp; Sanitized Proposal</h2>
-        <p style={{ margin: 0 }}>{rev.executiveSummary}</p>
-        <div style={{ padding: 12, borderRadius: 10, border: '1px solid var(--border)', background: 'var(--surface-2)' }}>
-          <div className="muted" style={{ fontSize: '0.8rem' }}>
-            Category: <strong>{proposal.category || 'general'}</strong> {proposal.topic ? `· Topic: ${proposal.topic}` : ''}
-          </div>
-          {proposal.question && <div style={{ fontWeight: 600, marginTop: 6 }}>{proposal.question}</div>}
-          {proposal.approvedAnswer && <p style={{ margin: '6px 0 0' }}>{proposal.approvedAnswer}</p>}
-          {proposal.fallbackPosition && <p className="muted" style={{ margin: '6px 0 0' }}>Fallback: {proposal.fallbackPosition}</p>}
-          {proposal.content && <pre style={{ whiteSpace: 'pre-wrap', margin: '8px 0 0', fontSize: '0.85rem' }}>{proposal.content.slice(0, 1800)}</pre>}
+      {/* Prominent 1-Click Action Bar at Top */}
+      <section className="card kd-stack" style={{ gap: 12, background: 'var(--bg-tint)' }}>
+        <div className="kd-row" style={{ justifyContent: 'space-between' }}>
+          <h2 style={{ fontSize: '1.05rem' }}>1-Click Curation Decision</h2>
+          {rev.decidedBy && <span className="muted" style={{ fontSize: '0.82rem' }}>Decided by {rev.decidedBy}</span>}
         </div>
-      </section>
-
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 16 }}>
-        <section className="card">
-          <h3 style={{ fontSize: '1rem', marginBottom: 8 }}>PII &amp; Counterparty Scrubbing ({rev.piiDiff?.length || 0})</h3>
-          {!(rev.piiDiff?.length) ? (
-            <p className="muted">Zero unredacted PII or counterparty identifiers detected.</p>
-          ) : rev.piiDiff.map((d, i) => (
-            <div key={i} style={{ fontSize: '0.86rem', padding: '4px 0' }}>
-              <code>{d.originalTerm}</code> → <code>{d.replacement}</code>
-            </div>
-          ))}
-        </section>
-
-        <section className="card">
-          <h3 style={{ fontSize: '1rem', marginBottom: 8 }}>Quote Verification</h3>
-          <p className="muted">
-            Status: <strong>{rev.quoteVerification?.verified !== false ? 'VERIFIED VERBATIM' : 'NEEDS CHECK'}</strong>
-          </p>
-          {(rev.quoteVerification?.matches || []).map((m, i) => (
-            <div key={i} style={{ fontSize: '0.84rem', marginTop: 6 }}>
-              [{m.exact ? 'PASS' : 'MISS'}] {m.section}: “{m.quote}”
-            </div>
-          ))}
-        </section>
-      </div>
-
-      {rev.duplicateCandidates?.length > 0 && (
-        <section className="card">
-          <h3 style={{ fontSize: '1rem', marginBottom: 8 }}>Semantic Duplicate Candidates</h3>
-          {rev.duplicateCandidates.map((d, i) => (
-            <div key={i} style={{ padding: 8, border: '1px solid var(--border)', borderRadius: 8, marginTop: 6 }}>
-              <strong>{d.question}</strong> ({d.precedentId} · similarity {d.similarityScore})
-              <div className="muted" style={{ fontSize: '0.86rem' }}>{d.approvedAnswer}</div>
-            </div>
-          ))}
-        </section>
-      )}
-
-      <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <h2 style={{ fontSize: '1.05rem' }}>1-Click Curation Actions</h2>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <div className="kd-row">
           {(rev.options || []).map((opt) => (
             <button
               key={opt.id}
               type="button"
-              className={`btn btn-sm ${opt.id === rev.recommendedOptionId ? 'btn-primary' : 'btn-secondary'}`}
+              className={`btn btn-sm ${opt.id === rev.recommendedOptionId ? 'btn-primary' : (opt.action === 'reject' ? 'btn-soft-danger' : 'btn-secondary')}`}
               disabled={busy || rev.status === 'decided'}
               onClick={() => executeOption(opt.id)}
             >
@@ -159,20 +122,19 @@ export default function ReviewDetailPage() {
             </button>
           ))}
         </div>
-
         <form
           onSubmit={(e) => {
             e.preventDefault();
             executeOption('', 'request_revision', { note });
           }}
-          style={{ display: 'flex', gap: 8, marginTop: 6 }}
+          className="kd-row"
         >
           <input
             className="input"
-            style={{ flex: 1 }}
+            style={{ flex: 1, minWidth: 240 }}
             value={note}
             onChange={(e) => setNote(e.target.value)}
-            placeholder="Send back to Curator with revision note (or use Copilot drawer)…"
+            placeholder="Request a tweak from Bob (e.g. 'Tighten answer or move to Privacy')…"
             required
           />
           <button type="submit" className="btn btn-secondary btn-sm" disabled={busy || rev.status === 'decided'}>
@@ -180,6 +142,70 @@ export default function ReviewDetailPage() {
           </button>
         </form>
       </section>
+
+      <div className="kd-pillars">
+        <section className="card kd-stack" style={{ gap: 12 }}>
+          <h2 style={{ fontSize: '1.05rem' }}>Curator Executive Rationale &amp; Proposal</h2>
+          {rev.executiveSummary && <p style={{ margin: 0 }}>{rev.executiveSummary}</p>}
+          <div className="card" style={{ padding: 14, background: 'var(--surface-2)' }}>
+            <div className="muted" style={{ fontSize: '0.8rem' }}>
+              {lInfo.longLabel} · {cInfo.label} {proposal.topic ? `· ${proposal.topic}` : ''}
+            </div>
+            {proposal.abstract && <p style={{ margin: '8px 0 0' }}><strong>Abstract:</strong> {proposal.abstract}</p>}
+            {proposal.keyFacts?.length > 0 && (
+              <ul className="kd-fact-list" style={{ marginTop: 8 }}>
+                {proposal.keyFacts.map((f, i) => <li key={i}>{f}</li>)}
+              </ul>
+            )}
+            {proposal.question && <div style={{ fontWeight: 650, marginTop: 8 }}>{proposal.question}</div>}
+            {proposal.approvedAnswer && <p style={{ margin: '6px 0 0' }}>{proposal.approvedAnswer}</p>}
+            {proposal.fallbackPosition && <p className="muted" style={{ margin: '6px 0 0' }}>Fallback: {proposal.fallbackPosition}</p>}
+            {proposal.content && (
+              <pre style={{ whiteSpace: 'pre-wrap', margin: '10px 0 0', fontSize: '0.84rem', fontFamily: 'inherit' }}>
+                {proposal.content.slice(0, 2400)}
+              </pre>
+            )}
+          </div>
+        </section>
+
+        <div className="kd-stack" style={{ gap: 12 }}>
+          <section className="card">
+            <h3 style={{ fontSize: '1rem', marginBottom: 8 }}>PII &amp; Counterparty Scrubbing ({rev.piiDiff?.length || 0})</h3>
+            {!(rev.piiDiff?.length) ? (
+              <p className="muted" style={{ margin: 0 }}>Zero unredacted emails or counterparty identifiers remain.</p>
+            ) : rev.piiDiff.map((d, i) => (
+              <div key={i} className="redline-diff" style={{ marginTop: 6 }}>
+                <div className="redline-box redline-current"><span className="redline-label">Removed</span>{d.originalTerm}</div>
+                <div className="redline-box redline-proposed"><span className="redline-label">Sanitized</span>{d.replacement}</div>
+              </div>
+            ))}
+          </section>
+
+          <section className="card">
+            <h3 style={{ fontSize: '1rem', marginBottom: 8 }}>Quote Verification</h3>
+            <span className={`pill ${rev.quoteVerification?.verified !== false ? 'pill-running' : 'pill-busy'}`}>
+              {rev.quoteVerification?.verified !== false ? 'Verified Verbatim' : 'Needs Check'}
+            </span>
+            {(rev.quoteVerification?.matches || []).map((m, i) => (
+              <div key={i} style={{ fontSize: '0.85rem', marginTop: 8 }}>
+                <strong>[{m.exact ? 'PASS' : 'CHECK'}] {m.section}:</strong> “{m.quote}”
+              </div>
+            ))}
+          </section>
+
+          {rev.duplicateCandidates?.length > 0 && (
+            <section className="card">
+              <h3 style={{ fontSize: '1rem', marginBottom: 8 }}>Related Existing Q&amp;As</h3>
+              {rev.duplicateCandidates.map((d, i) => (
+                <div key={i} className="kd-item-card" style={{ padding: 10, marginTop: 6 }}>
+                  <strong>{d.question}</strong>
+                  <div className="muted" style={{ fontSize: '0.82rem' }}>Similarity {d.similarityScore} · {d.approvedAnswer}</div>
+                </div>
+              ))}
+            </section>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

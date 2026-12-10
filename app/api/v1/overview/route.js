@@ -1,22 +1,24 @@
 import { apiHandler } from '@/lib/kb/route.mjs';
-import { listCompanyPrecedents, listCompanySources } from '@/lib/desk-core/company-knowledge.mjs';
+import { computeKnowledgeFacets, listCompanyPrecedents, listCompanySources } from '@/lib/desk-core/company-knowledge.mjs';
 import { listSubmissions } from '@/lib/kb/submissions.mjs';
 import { listReviews } from '@/lib/kb/reviews.mjs';
 import { listContradictions } from '@/lib/kb/contradictions.mjs';
 import { listChases } from '@/lib/kb/chases.mjs';
+import { listFeeders } from '@/lib/kb/feeders.mjs';
 
 export const dynamic = 'force-dynamic';
 
 export const GET = apiHandler(async ({ ctx, actor }) => {
-  const [inst, org, submissions, reviews, conflicts, chases, sources, precedents] = await Promise.all([
+  const [inst, org, submissions, reviews, conflicts, chases, sources, precedents, feeders] = await Promise.all([
     ctx.defaultDb.read('agent/instance').catch(() => null),
     ctx.db.read('org_settings/default').catch(() => null),
-    listSubmissions(ctx, { limit: 100 }),
-    listReviews(ctx, { limit: 100 }),
+    listSubmissions(ctx, { limit: 120 }),
+    listReviews(ctx, { limit: 120 }),
     listContradictions(ctx, { limit: 100 }),
     listChases(ctx, { limit: 100 }),
     listCompanySources(ctx),
     listCompanyPrecedents(ctx),
+    listFeeders(ctx),
   ]);
 
   const pendingReviews = reviews.reviews.filter((r) => r.status === 'pending' || r.status === 'revision_requested');
@@ -24,6 +26,11 @@ export const GET = apiHandler(async ({ ctx, actor }) => {
   const openConflicts = conflicts.conflicts.filter((c) => c.status === 'open');
   const staleSources = sources.filter((s) => s.isStale);
   const pendingChases = chases.chases.filter((c) => c.status === 'pending_reply');
+  const pulseItems = sources.filter((s) => s.knowledgeLayer === 'pulse' && s.kind !== 'drive_folder');
+  const coreSources = sources.filter((s) => s.knowledgeLayer !== 'pulse' && s.kind !== 'drive_folder');
+  const facets = computeKnowledgeFacets(sources, precedents);
+  const sevenDaysAgo = ctx.now() - 7 * 86_400_000;
+  const recentPulseCount = pulseItems.filter((p) => (Date.parse(p.updatedAt || p.createdAt || '') || 0) >= sevenDaysAgo).length;
 
   return {
     actor,
@@ -49,11 +56,19 @@ export const GET = apiHandler(async ({ ctx, actor }) => {
       openConflicts: openConflicts.length,
       staleSources: staleSources.length,
       pendingChases: pendingChases.length,
-      activeSources: sources.length,
+      activeSources: sources.filter((s) => s.kind !== 'drive_folder').length,
+      coreSources: coreSources.length,
+      pulseUpdates: pulseItems.length,
+      recentPulseUpdates: recentPulseCount,
       activePrecedents: precedents.length,
+      activeFeeders: feeders.filter((f) => f.enabled !== false).length,
+      totalFeeders: feeders.length,
     },
+    facets,
     pendingReviews: pendingReviews.slice(0, 8),
     openConflicts: openConflicts.slice(0, 8),
     staleSources: staleSources.slice(0, 8),
+    recentPulse: pulseItems.slice(0, 6).map(({ chunks: _c, ...meta }) => meta),
+    feeders: feeders.slice(0, 8),
   };
 }, { roles: ['admin', 'curator', 'agent', 'submitter'] });

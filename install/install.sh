@@ -74,6 +74,8 @@ gcloud iam service-accounts add-iam-policy-binding "$DESK_SA" \
   --member="serviceAccount:${DESK_SA}" --role="roles/iam.serviceAccountTokenCreator" --project="$PROJECT" --quiet >/dev/null
 gcloud iam service-accounts add-iam-policy-binding "$DESK_SA" \
   --member="serviceAccount:${DESK_SA}" --role="roles/iam.serviceAccountUser" --project="$PROJECT" --quiet >/dev/null
+gcloud storage buckets add-iam-policy-binding "gs://${PROJECT}-paraclete" \
+  --member="serviceAccount:${DESK_SA}" --role="roles/storage.objectAdmin" --quiet >/dev/null 2>&1 || true
 
 if [[ -n "$ACTIVE_USER" && "$ACTIVE_USER" == *@* ]]; then
   gcloud iam service-accounts add-iam-policy-binding "$DESK_SA" \
@@ -258,7 +260,7 @@ async function main() {
               label: { stringValue: "Knowledge Desk" },
               description: { stringValue: "Organizational knowledge curation workspace backed by the Knowledge Curator Paraclete agent" },
               status: { stringValue: "ready" },
-              version: { stringValue: "0.1.0" },
+              version: { stringValue: "0.2.0" },
               url: { stringValue: process.env.UI_URL },
               default_url: { stringValue: process.env.UI_URL },
               worker_url: { stringValue: process.env.WORKER_URL },

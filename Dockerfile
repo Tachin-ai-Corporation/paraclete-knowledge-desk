@@ -12,6 +12,7 @@ RUN mkdir -p /app/public && npm run build
 
 FROM node:24-slim AS runtime
 WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=8080 HOSTNAME=0.0.0.0
 RUN mkdir -p public
 COPY --from=build /app/.next/standalone ./

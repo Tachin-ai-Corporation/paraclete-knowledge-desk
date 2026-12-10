@@ -5,15 +5,6 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useCopilot } from './CopilotContext.jsx';
 
-const NAV_ITEMS = [
-  { href: '/', label: 'Overview', match: (p) => p === '/' },
-  { href: '/inbox', label: 'Inbox', match: (p) => p.startsWith('/inbox') || p.startsWith('/reviews') },
-  { href: '/conflicts', label: 'Conflicts & Chases', match: (p) => p.startsWith('/conflicts') },
-  { href: '/sources', label: 'Sources', match: (p) => p.startsWith('/sources') },
-  { href: '/precedents', label: 'Precedents', match: (p) => p.startsWith('/precedents') },
-  { href: '/audit', label: 'Audit', match: (p) => p.startsWith('/audit') },
-];
-
 export function NavShell({ children }) {
   const path = usePathname() || '/';
   const copilot = useCopilot();
@@ -44,8 +35,20 @@ export function NavShell({ children }) {
 
   const curator = overview?.curator || {};
   const counts = overview?.counts || {};
-  const agentName = overview?.org?.agentName || curator?.name || 'Knowledge Curator';
+  const agentName = overview?.org?.agentName || curator?.name || 'Bob';
   const online = curator.status === 'ready';
+  const reviewCount = counts.pendingReviews || 0;
+  const conflictCount = (counts.openConflicts || 0) + (counts.staleSources || 0);
+
+  const navItems = [
+    { href: '/', label: 'Overview', match: (p) => p === '/' },
+    { href: '/sources', label: 'Core Canon', match: (p) => p.startsWith('/sources') || p.startsWith('/precedents') },
+    { href: '/pulse', label: 'Live Pulse', badge: counts.recentPulseUpdates || 0, match: (p) => p.startsWith('/pulse') },
+    { href: '/inbox', label: 'Inbox & Reviews', badge: reviewCount, match: (p) => p.startsWith('/inbox') || p.startsWith('/reviews') },
+    { href: '/feeders', label: 'Feeders & Sync', match: (p) => p.startsWith('/feeders') },
+    { href: '/conflicts', label: 'Conflicts', badge: conflictCount, warn: true, match: (p) => p.startsWith('/conflicts') },
+    { href: '/audit', label: 'Audit', match: (p) => p.startsWith('/audit') },
+  ];
 
   return (
     <>
@@ -58,22 +61,23 @@ export function NavShell({ children }) {
           </Link>
 
           <nav className="nav" aria-label="Knowledge Desk">
-            {NAV_ITEMS.map((item) => (
+            {navItems.map((item) => (
               <Link key={item.href} href={item.href} className={item.match(path) ? 'active' : ''}>
-                {item.label}
+                <span>{item.label}</span>
+                {item.badge > 0 && (
+                  <span className={`kd-nav-badge ${item.warn ? 'is-warn' : ''}`}>{item.badge}</span>
+                )}
               </Link>
             ))}
           </nav>
 
           <div className="header-actions">
-            <span className={`pill ${online ? 'pill-ok' : 'pill-busy'}`} title={`Curator VM status: ${curator.status || 'unknown'}`}>
-              {agentName}: {curator.status || 'unknown'}
+            <span
+              className={`pill ${online ? 'pill-running' : 'pill-busy'}`}
+              title={`Curator VM status: ${curator.status || 'unknown'}`}
+            >
+              {agentName} · {online ? 'Ready' : (curator.status || 'Offline')}
             </span>
-            {counts.pendingReviews > 0 && (
-              <Link href="/inbox" className="pill pill-busy">
-                {counts.pendingReviews} review{counts.pendingReviews === 1 ? '' : 's'}
-              </Link>
-            )}
             {copilot && (
               <button
                 type="button"
@@ -87,7 +91,7 @@ export function NavShell({ children }) {
           </div>
         </div>
       </header>
-      <main className="shell" style={{ paddingTop: 24, paddingBottom: 48, flex: 1 }}>
+      <main className="shell" style={{ paddingTop: 24, paddingBottom: 56, flex: 1 }}>
         {children}
       </main>
     </>

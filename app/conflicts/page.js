@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useCopilot } from '@/components/CopilotContext.jsx';
+import { formatRelativeTime } from '@/lib/kb/ui-meta.js';
 
 export default function ConflictsPage() {
   const copilot = useCopilot();
@@ -37,6 +38,7 @@ export default function ConflictsPage() {
         body: JSON.stringify({ resolution }),
       });
       await load();
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
     } finally {
       setBusy(false);
     }
@@ -51,32 +53,36 @@ export default function ConflictsPage() {
         body: JSON.stringify({ ...chase, status }),
       });
       await load();
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      <div>
-        <h1 style={{ fontSize: '1.45rem' }}>Contradictions &amp; Owner Chases</h1>
-        <p className="muted" style={{ margin: '4px 0 0' }}>
-          Side-by-side source-to-precedent drift flags and stale document owner confirmation outreach.
-        </p>
+    <div className="kd-stack">
+      <div className="kd-hero">
+        <div>
+          <h1>Contradictions &amp; Freshness Chases</h1>
+          <p className="kd-hero-sub">
+            Side-by-side drift comparison between updated source documents and approved Q&amp;As, plus overdue owner confirmations.
+          </p>
+        </div>
       </div>
 
-      <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <h2 style={{ fontSize: '1.05rem' }}>Contradictions ({conflicts.length})</h2>
+      <section className="card kd-stack" style={{ gap: 12 }}>
+        <h2 style={{ fontSize: '1.08rem' }}>Detected Contradictions ({conflicts.length})</h2>
         {conflicts.length === 0 ? (
-          <p className="muted">No contradictions flagged.</p>
+          <p className="muted" style={{ margin: 0 }}>No contradictions flagged — Core Canon and Precedents are aligned.</p>
         ) : conflicts.map((c) => (
-          <div key={c.id} style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 10, display: 'grid', gap: 8 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-              <div>
-                <span className="muted" style={{ fontSize: '0.78rem' }}>{c.severity.toUpperCase()} · {c.status}</span>
-                <div style={{ fontWeight: 600 }}>{c.sourceTitle} vs {c.precedentQuestion}</div>
+          <div key={c.id} className="redline-card">
+            <div className="kd-row" style={{ justifyContent: 'space-between' }}>
+              <div className="kd-row" style={{ gap: 6 }}>
+                <span className={`pill ${c.severity === 'high' ? 'pill-failed' : 'pill-busy'}`}>{c.severity.toUpperCase()}</span>
+                <span className={`pill ${c.status === 'open' ? 'pill-busy' : 'pill-running'}`}>{c.status}</span>
+                <strong>{c.sourceTitle} vs {c.precedentQuestion}</strong>
               </div>
-              <div style={{ display: 'flex', gap: 6 }}>
+              <div className="kd-row" style={{ gap: 6 }}>
                 {c.reviewId && <Link href={`/reviews/${c.reviewId}`} className="btn btn-primary btn-xs">Open Review</Link>}
                 <button
                   type="button"
@@ -92,14 +98,14 @@ export default function ConflictsPage() {
                 )}
               </div>
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 }}>
-              <div style={{ padding: 8, background: 'var(--surface-2)', borderRadius: 8 }}>
-                <div className="muted" style={{ fontSize: '0.75rem' }}>Updated Source Claim</div>
-                <div>{c.sourceClaim}</div>
+            <div className="redline-diff">
+              <div className="redline-box redline-proposed">
+                <span className="redline-label">Updated Source Claim</span>
+                {c.sourceClaim}
               </div>
-              <div style={{ padding: 8, background: 'var(--surface-2)', borderRadius: 8 }}>
-                <div className="muted" style={{ fontSize: '0.75rem' }}>Existing Precedent Claim</div>
-                <div>{c.precedentClaim}</div>
+              <div className="redline-box redline-current">
+                <span className="redline-label">Existing Precedent Claim</span>
+                {c.precedentClaim}
               </div>
             </div>
             <div className="muted" style={{ fontSize: '0.85rem' }}>{c.explanation}</div>
@@ -107,21 +113,28 @@ export default function ConflictsPage() {
         ))}
       </section>
 
-      <section className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <h2 style={{ fontSize: '1.05rem' }}>Stale Owner Chases ({chases.length})</h2>
+      <section className="card kd-stack" style={{ gap: 10 }}>
+        <h2 style={{ fontSize: '1.08rem' }}>Freshness &amp; Owner Confirmations ({chases.length})</h2>
         {chases.length === 0 ? (
-          <p className="muted">No stale-source owner chases recorded.</p>
+          <p className="muted" style={{ margin: 0 }}>All Core sources are within their freshness SLA.</p>
         ) : chases.map((ch) => (
-          <div key={ch.id} style={{ padding: 10, border: '1px solid var(--border)', borderRadius: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <div>
-              <strong>{ch.sourceTitle || ch.sourceId}</strong>
-              <div className="muted" style={{ fontSize: '0.8rem' }}>{ch.ownerEmail} · {ch.channel} · Status: <strong>{ch.status}</strong></div>
+          <div key={ch.id} className="kd-item-card" style={{ padding: 12 }}>
+            <div className="kd-row" style={{ justifyContent: 'space-between' }}>
+              <div>
+                <strong>{ch.sourceTitle || ch.sourceId}</strong>
+                <div className="muted" style={{ fontSize: '0.82rem' }}>
+                  Owner: {ch.ownerEmail} · {ch.channel} · Updated {formatRelativeTime(ch.updatedAt)}
+                </div>
+              </div>
+              <div className="kd-row" style={{ gap: 8 }}>
+                <span className={`pill ${ch.status === 'pending_reply' ? 'pill-busy' : 'pill-running'}`}>{ch.status}</span>
+                {ch.status === 'pending_reply' && (
+                  <button type="button" className="btn btn-secondary btn-xs" disabled={busy} onClick={() => markChase(ch, 'confirmed_current')}>
+                    Mark Confirmed Current
+                  </button>
+                )}
+              </div>
             </div>
-            {ch.status === 'pending_reply' && (
-              <button type="button" className="btn btn-secondary btn-xs" disabled={busy} onClick={() => markChase(ch, 'confirmed_current')}>
-                Mark Confirmed Current
-              </button>
-            )}
           </div>
         ))}
       </section>

@@ -9,8 +9,10 @@ export const dynamic = 'force-dynamic';
 export const GET = apiHandler(async ({ req, ctx }) => {
   const url = new URL(req.url);
   const category = url.searchParams.get('category') || '';
+  const layer = url.searchParams.get('layer') || '';
+  const sinceDays = Number(url.searchParams.get('days') || 0);
   const includeArchived = url.searchParams.get('includeArchived') === '1';
-  const sources = await listCompanySources(ctx, { category, includeArchived });
+  const sources = await listCompanySources(ctx, { category, layer, sinceDays, includeArchived });
   return {
     count: sources.length,
     sources: sources.map(({ chunks: _c, ...meta }) => meta),
@@ -21,9 +23,7 @@ export const POST = apiHandler(async ({ req, ctx, actor }) => {
   const body = await req.json();
   const driveId = body.drive ? extractDriveId(body.drive) : (body.driveId ? extractDriveId(body.driveId) : '');
 
-  // If directPublish=true (or agent/admin explicitly writes canonical source), upsert directly;
-  // otherwise queue as source_doc submission so Knowledge Curator classifies & stages 1-click review.
-  if (body.directPublish === true && (actor.role === 'admin' || actor.role === 'agent')) {
+  if (body.directPublish === true && (actor.role === 'admin' || actor.role === 'agent' || actor.role === 'curator')) {
     const source = await upsertCompanySource(ctx, {
       ...body,
       ...(driveId ? { driveId } : {}),
@@ -49,6 +49,7 @@ export const POST = apiHandler(async ({ req, ctx, actor }) => {
     rawPayload: {
       title: body.title || (driveId ? `Drive Source (${driveId.slice(0, 8)})` : 'Reference Document'),
       category: body.category || 'general',
+      knowledgeLayer: body.knowledgeLayer || body.layer || 'core',
       driveId: driveId || '',
       webViewLink: /^https?:\/\//i.test(String(body.drive || body.webViewLink || '')) ? String(body.drive || body.webViewLink).trim() : '',
       ownerEmail: body.ownerEmail || '',
