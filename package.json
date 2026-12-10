@@ -1,0 +1,22 @@
+{
+  "name": "paraclete-knowledge-desk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Standalone deterministic Knowledge Curation Hub, 1-click review cockpit, contradiction tracker, and Curator Copilot workspace for Paraclete.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "next": "16.4.6",
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  }
+}

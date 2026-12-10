@@ -1,0 +1,59 @@
+import { apiHandler } from '@/lib/kb/route.mjs';
+import { listCompanyPrecedents, listCompanySources } from '@/lib/desk-core/company-knowledge.mjs';
+import { listSubmissions } from '@/lib/kb/submissions.mjs';
+import { listReviews } from '@/lib/kb/reviews.mjs';
+import { listContradictions } from '@/lib/kb/contradictions.mjs';
+import { listChases } from '@/lib/kb/chases.mjs';
+
+export const dynamic = 'force-dynamic';
+
+export const GET = apiHandler(async ({ ctx, actor }) => {
+  const [inst, org, submissions, reviews, conflicts, chases, sources, precedents] = await Promise.all([
+    ctx.defaultDb.read('agent/instance').catch(() => null),
+    ctx.db.read('org_settings/default').catch(() => null),
+    listSubmissions(ctx, { limit: 100 }),
+    listReviews(ctx, { limit: 100 }),
+    listContradictions(ctx, { limit: 100 }),
+    listChases(ctx, { limit: 100 }),
+    listCompanySources(ctx),
+    listCompanyPrecedents(ctx),
+  ]);
+
+  const pendingReviews = reviews.reviews.filter((r) => r.status === 'pending' || r.status === 'revision_requested');
+  const pendingSubmissions = submissions.submissions.filter((s) => s.status === 'pending_agent' || s.status === 'needs_curator_review');
+  const openConflicts = conflicts.conflicts.filter((c) => c.status === 'open');
+  const staleSources = sources.filter((s) => s.isStale);
+  const pendingChases = chases.chases.filter((c) => c.status === 'pending_reply');
+
+  return {
+    actor,
+    org: {
+      agentName: org?.agentName || inst?.agent_name || ctx.config.agentName || 'Knowledge Curator',
+      agentDashboardUrl: org?.agentDashboardUrl || ctx.config.agentDashboardUrl || null,
+      inboxAddress: org?.inboxAddress || 'kb@example.com',
+      allowedSpokeProjects: org?.allowedSpokeProjects || [],
+      defaultFreshnessDays: org?.defaultFreshnessDays || 90,
+      projectId: ctx.config.projectId,
+    },
+    curator: {
+      status: inst?.status || 'unknown',
+      role: inst?.role || 'knowledge-curator',
+      name: inst?.agent_name || org?.agentName || 'Knowledge Curator',
+      commit: inst?.commit || null,
+      readyAt: inst?.ready_at || null,
+    },
+    counts: {
+      pendingReviews: pendingReviews.length,
+      pendingSubmissions: pendingSubmissions.length,
+      quarantinedSubmissions: submissions.submissions.filter((s) => s.status === 'quarantine').length,
+      openConflicts: openConflicts.length,
+      staleSources: staleSources.length,
+      pendingChases: pendingChases.length,
+      activeSources: sources.length,
+      activePrecedents: precedents.length,
+    },
+    pendingReviews: pendingReviews.slice(0, 8),
+    openConflicts: openConflicts.slice(0, 8),
+    staleSources: staleSources.slice(0, 8),
+  };
+}, { roles: ['admin', 'curator', 'agent', 'submitter'] });
