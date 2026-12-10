@@ -42,12 +42,25 @@ export function NavShell({ children }) {
 
   const navItems = [
     { href: '/', label: 'Overview', match: (p) => p === '/' },
-    { href: '/sources', label: 'Core Canon', match: (p) => p.startsWith('/sources') || p.startsWith('/precedents') },
-    { href: '/pulse', label: 'Live Pulse', badge: counts.recentPulseUpdates || 0, match: (p) => p.startsWith('/pulse') },
-    { href: '/inbox', label: 'Inbox & Reviews', badge: reviewCount, match: (p) => p.startsWith('/inbox') || p.startsWith('/reviews') },
-    { href: '/feeders', label: 'Feeders & Sync', match: (p) => p.startsWith('/feeders') },
-    { href: '/conflicts', label: 'Conflicts', badge: conflictCount, warn: true, match: (p) => p.startsWith('/conflicts') },
-    { href: '/audit', label: 'Audit', match: (p) => p.startsWith('/audit') },
+    {
+      href: '/knowledge',
+      label: 'Knowledge',
+      badge: counts.recentPulseUpdates || 0,
+      match: (p) => p.startsWith('/knowledge') || p.startsWith('/sources') || p.startsWith('/pulse') || p.startsWith('/precedents'),
+    },
+    {
+      href: '/inbox',
+      label: 'Inbox',
+      badge: reviewCount,
+      match: (p) => p.startsWith('/inbox') || p.startsWith('/reviews') || p.startsWith('/feeders'),
+    },
+    {
+      href: '/conflicts',
+      label: 'Conflicts & Audit',
+      badge: conflictCount,
+      warn: true,
+      match: (p) => p.startsWith('/conflicts') || p.startsWith('/audit'),
+    },
   ];
 
   return (

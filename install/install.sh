@@ -52,6 +52,7 @@ echo "=== Installing paraclete-knowledge-desk on ${PROJECT} (${REGION}) at ${COM
 # 1. Enable required APIs
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
   firestore.googleapis.com iap.googleapis.com iamcredentials.googleapis.com cloudscheduler.googleapis.com \
+  cloudresourcemanager.googleapis.com \
   --project "$PROJECT" --quiet
 
 # 2. Named Firestore database (`knowledge-desk`)
@@ -76,6 +77,15 @@ gcloud iam service-accounts add-iam-policy-binding "$DESK_SA" \
   --member="serviceAccount:${DESK_SA}" --role="roles/iam.serviceAccountUser" --project="$PROJECT" --quiet >/dev/null
 gcloud storage buckets add-iam-policy-binding "gs://${PROJECT}-paraclete" \
   --member="serviceAccount:${DESK_SA}" --role="roles/storage.objectAdmin" --quiet >/dev/null 2>&1 || true
+
+# Best-effort read-only organization browser binding for automatic sibling Paraclete agent discovery
+PARENT_INFO="$(gcloud projects describe "$PROJECT" --format='value(parent.type,parent.id)' 2>/dev/null | tr -d '\r' || true)"
+PARENT_TYPE="${PARENT_INFO%%$'\t'*}"
+PARENT_ID="${PARENT_INFO#*$'\t'}"
+if [[ "$PARENT_TYPE" == "organization" && -n "$PARENT_ID" ]]; then
+  gcloud organizations add-iam-policy-binding "$PARENT_ID" \
+    --member="serviceAccount:${DESK_SA}" --role="roles/browser" --condition=None --quiet >/dev/null 2>&1 || true
+fi
 
 if [[ -n "$ACTIVE_USER" && "$ACTIVE_USER" == *@* ]]; then
   gcloud iam service-accounts add-iam-policy-binding "$DESK_SA" \
@@ -202,8 +212,9 @@ fi
 DOMAIN_PART="${ACTIVE_USER##*@}"
 INTAKE_MAIL="$(curl -sS -H "Authorization: Bearer ${ACCESS_TOKEN}" "https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/(default)/documents/config/workspace_account" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')||'{}'); console.log(d.fields?.account?.stringValue || '');" 2>/dev/null | tr -d '\r\n' || true)"
 [[ -z "$INTAKE_MAIL" ]] && INTAKE_MAIL="kb@${DOMAIN_PART:-example.com}"
+DISCOVERED_AGENTS_JSON="$(gcloud projects list --filter="labels.paraclete:*" --format="json(projectId,name,labels)" 2>/dev/null || echo "[]")"
 
-ACCESS_TOKEN="$ACCESS_TOKEN" PROJECT="$PROJECT" INTAKE_MAIL="$INTAKE_MAIL" UI_URL="$UI_URL" WORKER_URL="$WORKER_URL" ACTIVE_USER="$ACTIVE_USER" DOMAIN_PART="$DOMAIN_PART" AGENT_NAME="$AGENT_NAME" DASHBOARD_URL="$DASHBOARD_URL" SPOKE_CSV="$SPOKE_CSV" node -e '
+ACCESS_TOKEN="$ACCESS_TOKEN" PROJECT="$PROJECT" INTAKE_MAIL="$INTAKE_MAIL" UI_URL="$UI_URL" WORKER_URL="$WORKER_URL" ACTIVE_USER="$ACTIVE_USER" DOMAIN_PART="$DOMAIN_PART" AGENT_NAME="$AGENT_NAME" DASHBOARD_URL="$DASHBOARD_URL" SPOKE_CSV="$SPOKE_CSV" DISCOVERED_AGENTS_JSON="$DISCOVERED_AGENTS_JSON" node -e '
 async function main() {
   const token = process.env.ACCESS_TOKEN;
   const project = process.env.PROJECT;
@@ -277,6 +288,64 @@ async function main() {
     })
   });
   if (!addonRes.ok) throw new Error(`config/addons patch failed: ${addonRes.status} ${await addonRes.text()}`);
+
+  const discoveredRaw = process.env.DISCOVERED_AGENTS_JSON || "[]";
+  let discovered = [];
+  try { discovered = JSON.parse(discoveredRaw); } catch {}
+  for (const agent of discovered) {
+    const pid = String(agent?.projectId || "").trim();
+    if (!pid || pid === project) continue;
+    const role = String(agent?.agentRole || agent?.labels?.paraclete || "").trim();
+    const roleDefaults = {
+      "legal-advisor": { category: "legal", layer: "pulse" },
+      "support-specialist": { category: "customer", layer: "pulse" },
+      "executive-assistant": { category: "strategy", layer: "pulse" },
+      "devops-engineer": { category: "operations", layer: "pulse" },
+      "security-engineer": { category: "security", layer: "pulse" },
+      "product-manager": { category: "product", layer: "pulse" },
+      "finance-analyst": { category: "finance", layer: "pulse" },
+    }[role] || { category: "general", layer: "pulse" };
+    const safeId = `agent_${pid.replace(/[^A-Za-z0-9_-]/g, "_")}`;
+    let agentName = String(agent?.agentName || agent?.name || "").replace(/^paraclete[\s-]+/i, "").trim();
+    if (!agentName) agentName = pid;
+    let mailbox = String(agent?.mailbox || "").trim().toLowerCase();
+    let finalRole = role;
+    try {
+      const siblingBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(pid)}/databases/(default)/documents`;
+      const [instRes, wsRes] = await Promise.all([
+        fetch(`${siblingBase}/agent/instance`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null),
+        fetch(`${siblingBase}/config/workspace_account`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null),
+      ]);
+      if (instRes?.ok) {
+        const inst = await instRes.json();
+        if (inst?.fields?.agent_name?.stringValue) agentName = inst.fields.agent_name.stringValue;
+        if (inst?.fields?.role?.stringValue) finalRole = inst.fields.role.stringValue;
+      }
+      if (wsRes?.ok) {
+        const ws = await wsRes.json();
+        if (ws?.fields?.account?.stringValue) mailbox = ws.fields.account.stringValue.toLowerCase();
+      }
+    } catch {}
+    await fetch(`${dbUrl}/kb_discovered_agents/${encodeURIComponent(safeId)}`, {
+      method: "PATCH",
+      headers: hdr,
+      body: JSON.stringify({
+        fields: {
+          id: { stringValue: safeId },
+          projectId: { stringValue: pid },
+          agentName: { stringValue: agentName },
+          agentRole: { stringValue: finalRole },
+          mailbox: { stringValue: mailbox },
+          mailboxVerified: { booleanValue: Boolean(mailbox) },
+          defaultCategory: { stringValue: roleDefaults.category },
+          defaultLayer: { stringValue: roleDefaults.layer },
+          source: { stringValue: "installer" },
+          discoveredAt: { stringValue: new Date().toISOString() },
+          updatedAt: { stringValue: new Date().toISOString() },
+        }
+      })
+    }).catch(() => {});
+  }
 }
 main().catch((e) => { console.error(e); process.exit(1); });
 '

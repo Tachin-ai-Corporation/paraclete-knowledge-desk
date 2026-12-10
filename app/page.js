@@ -148,7 +148,7 @@ export default function OverviewPage() {
         <section className="kd-pillar kd-pillar-core">
           <div className="kd-row" style={{ justifyContent: 'space-between' }}>
             <span className="pill pill-cyan">Strong Internal Core</span>
-            <Link href="/sources" style={{ fontSize: '0.85rem', fontWeight: 600 }}>Explore Core Canon →</Link>
+            <Link href="/knowledge?layer=core" style={{ fontSize: '0.85rem', fontWeight: 600 }}>Explore Core Canon →</Link>
           </div>
           <p className="muted" style={{ margin: 0, fontSize: '0.88rem' }}>
             Enduring company standards, architecture specs, policies, playbooks, and verified Q&amp;A precedents shared across every Paraclete agent.
@@ -172,7 +172,7 @@ export default function OverviewPage() {
         <section className="kd-pillar kd-pillar-pulse">
           <div className="kd-row" style={{ justifyContent: 'space-between' }}>
             <span className="pill pill-running">Live Pulse · What&apos;s Going On</span>
-            <Link href="/pulse" style={{ fontSize: '0.85rem', fontWeight: 600 }}>Open Live Pulse →</Link>
+            <Link href="/knowledge?layer=pulse" style={{ fontSize: '0.85rem', fontWeight: 600 }}>Open Live Pulse →</Link>
           </div>
           <p className="muted" style={{ margin: 0, fontSize: '0.88rem' }}>
             Continuous company awareness fed by email + attachments, operational digests, and connected Paraclete agent inboxes.
@@ -359,7 +359,7 @@ export default function OverviewPage() {
         <section className="card kd-stack" style={{ gap: 10 }}>
           <div className="kd-row" style={{ justifyContent: 'space-between' }}>
             <h2 style={{ fontSize: '1.05rem' }}>Latest from Live Pulse &amp; Alerts</h2>
-            <Link href="/pulse" style={{ fontSize: '0.84rem' }}>Open Pulse →</Link>
+            <Link href="/knowledge?layer=pulse" style={{ fontSize: '0.84rem' }}>Open Pulse →</Link>
           </div>
 
           {(data?.openConflicts || []).map((c) => (
@@ -382,7 +382,7 @@ export default function OverviewPage() {
 
           {!(data?.recentPulse?.length) ? (
             <p className="muted" style={{ margin: 0 }}>
-              No Live Pulse updates yet. Connect other Paraclete agent inboxes under <Link href="/feeders">Feeders &amp; Sync</Link> or drop an update above.
+              No Live Pulse updates yet. Connect other Paraclete agent inboxes under <Link href="/inbox?tab=feeders">Inbox → Feeders &amp; Sync</Link> or drop an update above.
             </p>
           ) : data.recentPulse.slice(0, 3).map((p) => (
             <button
@@ -414,14 +414,14 @@ export default function OverviewPage() {
               Organized internal knowledge pillars — click any category to view its Core docs, Precedents, or add internal sources.
             </p>
           </div>
-          <Link href="/sources?tab=presets" className="btn btn-secondary btn-sm">+ Add Categorical Sources</Link>
+          <Link href="/knowledge?layer=core&view=presets" className="btn btn-secondary btn-sm">+ Add Categorical Sources</Link>
         </div>
 
         <div className="kd-cat-grid">
           {Object.values(CATEGORY_META).filter((c) => c.id !== 'general').map((c) => {
             const stats = catFacets[c.id] || { coreSources: 0, precedents: 0, pulseUpdates: 0, stale: 0 };
             return (
-              <Link key={c.id} href={`/sources?category=${c.id}`} className="kd-cat-card">
+              <Link key={c.id} href={`/knowledge?category=${c.id}`} className="kd-cat-card">
                 <div>
                   <div className="kd-row" style={{ justifyContent: 'space-between' }}>
                     <span className={`pill ${c.pillClass}`}>{c.shortLabel}</span>

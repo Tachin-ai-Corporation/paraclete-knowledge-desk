@@ -17,8 +17,13 @@ export default function InboxPage() {
   const copilot = useCopilot();
   const setViewContext = copilot?.setViewContext;
 
+  const [section, setSection] = useState('reviews'); // 'reviews' | 'feeders'
   const [submissions, setSubmissions] = useState([]);
   const [reviews, setReviews] = useState([]);
+  const [feeders, setFeeders] = useState([]);
+  const [discoveredAgents, setDiscoveredAgents] = useState([]);
+  const [agentEdits, setAgentEdits] = useState({}); // projectId -> { mailbox, defaultLayer, defaultCategory }
+
   const [queueFilter, setQueueFilter] = useState('needs_review'); // 'needs_review' | 'preparing' | 'all' | 'quarantine' | 'done'
   const [showManual, setShowManual] = useState(false);
   const [kind, setKind] = useState('precedent_candidate');
@@ -26,23 +31,55 @@ export default function InboxPage() {
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState('security');
   const [answer, setAnswer] = useState('');
+
+  const [showCustomFeeder, setShowCustomFeeder] = useState(false);
+  const [feederName, setFeederName] = useState('');
+  const [feederMailbox, setFeederMailbox] = useState('');
+  const [feederAgentName, setFeederAgentName] = useState('');
+  const [feederCategory, setFeederCategory] = useState('customer');
+  const [feederLayer, setFeederLayer] = useState('pulse');
+
   const [busy, setBusy] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [connectingId, setConnectingId] = useState('');
   const [syncing, setSyncing] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const sp = new URLSearchParams(window.location.search);
+    const t = sp.get('tab');
+    if (t === 'feeders' || t === 'reviews') setSection(t);
+  }, []);
+
+  const switchSection = (next) => {
+    setSection(next);
+    if (typeof window !== 'undefined') {
+      const qs = next === 'feeders' ? '?tab=feeders' : '';
+      window.history.replaceState({}, '', `/inbox${qs}`);
+    }
+  };
+
   const load = useCallback(async () => {
-    const [sRes, rRes] = await Promise.all([
+    const [sRes, rRes, fRes, dRes] = await Promise.all([
       fetch('/api/v1/submissions?limit=80'),
       fetch('/api/v1/reviews?limit=80'),
+      fetch('/api/v1/feeders'),
+      fetch('/api/v1/feeders/discover'),
     ]);
     if (sRes.ok) setSubmissions((await sRes.json()).submissions || []);
     if (rRes.ok) setReviews((await rRes.json()).reviews || []);
+    if (fRes.ok) setFeeders((await fRes.json()).feeders || []);
+    if (dRes.ok) setDiscoveredAgents((await dRes.json()).agents || []);
   }, []);
 
   useEffect(() => {
-    setViewContext?.({ page: 'inbox', label: 'Curation Inbox & Reviews' });
-  }, [setViewContext]);
+    setViewContext?.({
+      page: section === 'feeders' ? 'feeders' : 'inbox',
+      label: section === 'feeders' ? 'Inbox · Feeders & Agent Discovery' : 'Inbox · Reviews & Intake',
+    });
+  }, [setViewContext, section]);
 
   useEffect(() => {
     load();
@@ -102,16 +139,126 @@ export default function InboxPage() {
     }
   }
 
-  async function syncInboxesNow() {
+  async function scanOrganization() {
+    setScanning(true);
+    setMsg('');
+    setErr('');
+    try {
+      const res = await fetch('/api/v1/feeders/discover', { method: 'POST' });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      setDiscoveredAgents(json.agents || []);
+      setMsg(`Discovered ${json.availableCount ?? 0} sibling Paraclete agent(s) (${json.connectedCount ?? 0} connected).`);
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setScanning(false);
+    }
+  }
+
+  async function connectAgent(agent) {
+    setConnectingId(agent.projectId);
+    setMsg('');
+    setErr('');
+    try {
+      const overrides = agentEdits[agent.projectId] || {};
+      const res = await fetch('/api/v1/feeders/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: agent.projectId,
+          agentName: agent.agentName,
+          agentRole: agent.agentRole,
+          mailbox: overrides.mailbox !== undefined ? overrides.mailbox : agent.mailbox,
+          defaultCategory: overrides.defaultCategory || agent.defaultCategory,
+          defaultLayer: overrides.defaultLayer || agent.defaultLayer,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      setMsg(`Connected "${agent.agentName}" as a live knowledge feeder.`);
+      await load();
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setConnectingId('');
+    }
+  }
+
+  async function connectAllDiscovered() {
+    setConnectingId('__all__');
+    setMsg('');
+    setErr('');
+    try {
+      const res = await fetch('/api/v1/feeders/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ connectAll: true }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      setMsg(`Connected ${json.connectedCount ?? 0} discovered Paraclete agent feeder(s).`);
+      await load();
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setConnectingId('');
+    }
+  }
+
+  async function addCustomFeeder(e) {
+    e.preventDefault();
+    setBusy(true);
+    setMsg('');
+    setErr('');
+    try {
+      const res = await fetch('/api/v1/feeders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'agent_mailbox',
+          name: feederName || `${feederAgentName || feederMailbox} Inbox`,
+          mailbox: feederMailbox,
+          agentName: feederAgentName,
+          defaultCategory: feederCategory,
+          defaultLayer: feederLayer,
+          includeAttachments: true,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      setFeederName('');
+      setFeederMailbox('');
+      setFeederAgentName('');
+      setShowCustomFeeder(false);
+      setMsg(`Connected custom mailbox feeder "${json.feeder?.name}" (${json.feeder?.mailbox}).`);
+      await load();
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function syncAll(feederId = '') {
     setSyncing(true);
     setMsg('');
     setErr('');
     try {
-      const res = await fetch('/api/v1/feeders/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const res = await fetch('/api/v1/feeders/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(feederId ? { feederId } : {}),
+      });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
-      setMsg(`Synced inboxes & Drive: ${json.inboxEmailsQueued ?? 0} email(s) + ${json.newFilesQueued ?? 0} Drive file(s) queued.`);
+      const count = feederId ? json.ingestedCount : json.inboxEmailsQueued;
+      setMsg(`Sync complete: ${count ?? 0} email(s) with attachments ingested and ${json.newFilesQueued ?? 0} Drive file(s) queued.`);
       await load();
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
     } catch (e) {
       setErr(e.message);
     } finally {
@@ -119,6 +266,19 @@ export default function InboxPage() {
     }
   }
 
+  async function removeFeeder(id) {
+    setBusy(true);
+    try {
+      await fetch(`/api/v1/feeders/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await load();
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const pendingReviewCount = submissions.filter((s) => s.status === 'needs_curator_review').length;
+  const unconnectedCount = discoveredAgents.filter((a) => !a.connected).length;
   const reviewById = new Map(reviews.map((r) => [r.id, r]));
   const filteredSubmissions = submissions.filter((s) => {
     if (queueFilter === 'needs_review') return s.status === 'needs_curator_review';
@@ -132,17 +292,23 @@ export default function InboxPage() {
     <div className="kd-stack">
       <div className="kd-hero">
         <div>
-          <h1>Curation Inbox &amp; 1-Click Approvals</h1>
+          <h1>Knowledge Inbox</h1>
           <p className="kd-hero-sub">
-            Drop documents of any type, pull email + attachments from agent inboxes, and approve Curator-prepared cards in one click.
+            Intake documents &amp; 1-click curation approvals alongside auto-discovered Paraclete agent feeders and email + attachment sync.
           </p>
         </div>
-        <div className="kd-row">
-          <button type="button" className="btn btn-secondary btn-sm" disabled={syncing} onClick={syncInboxesNow}>
-            {syncing ? 'Syncing…' : 'Pull Emails & Attachments'}
-          </button>
-          <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowManual((v) => !v)}>
-            {showManual ? 'Close Manual Entry' : '+ Type Note / Q&A'}
+
+        <div className="kd-row" style={{ gap: 10 }}>
+          <div className="kd-seg" role="tablist" aria-label="Inbox sections">
+            <button type="button" className={`kd-seg-btn ${section === 'reviews' ? 'active' : ''}`} onClick={() => switchSection('reviews')}>
+              Reviews &amp; Intake ({pendingReviewCount})
+            </button>
+            <button type="button" className={`kd-seg-btn ${section === 'feeders' ? 'active' : ''}`} onClick={() => switchSection('feeders')}>
+              Feeders &amp; Sync ({feeders.length} active)
+            </button>
+          </div>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={syncing} onClick={() => syncAll()}>
+            {syncing ? 'Syncing…' : 'Sync All Inboxes'}
           </button>
         </div>
       </div>
@@ -150,125 +316,339 @@ export default function InboxPage() {
       {msg && <div className="alert alert-success">{msg}</div>}
       {err && <div className="alert alert-danger">{err}</div>}
 
-      <DropzoneUploader compact defaultCategory={category} />
+      {/* PANE 1: REVIEWS & INTAKE */}
+      {section === 'reviews' && (
+        <div className="kd-stack" style={{ gap: 14 }}>
+          <DropzoneUploader compact defaultCategory={category} />
 
-      {showManual && (
-        <form onSubmit={submitItem} className="card kd-stack" style={{ gap: 10 }}>
-          <h2 style={{ fontSize: '1.05rem' }}>Submit Candidate Precedent or Document Text</h2>
-          <div className="kd-row">
-            <select className="select" value={kind} onChange={(e) => setKind(e.target.value)}>
-              <option value="precedent_candidate">Q&amp;A Precedent Candidate</option>
-              <option value="source_doc">Knowledge Document / Update</option>
-            </select>
-            {kind === 'source_doc' && (
-              <select className="select" value={knowledgeLayer} onChange={(e) => setKnowledgeLayer(e.target.value)}>
-                <option value="core">Strong Internal Core</option>
-                <option value="pulse">Live Pulse Update</option>
-              </select>
-            )}
-            <select className="select" value={category} onChange={(e) => setCategory(e.target.value)}>
-              {Object.values(CATEGORY_META).map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
-            </select>
-            <input className="input" style={{ flex: 1, minWidth: 240 }} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Document title or customer question" required />
+          <div className="kd-row" style={{ justifyContent: 'space-between' }}>
+            <div className="kd-seg" role="tablist" aria-label="Inbox filter">
+              {[
+                { id: 'needs_review', label: `Ready for Approval (${pendingReviewCount})` },
+                { id: 'preparing', label: `Curator Preparing (${submissions.filter((s) => s.status === 'pending_agent' || s.status === 'agent_triaging').length})` },
+                { id: 'all', label: `All (${submissions.length})` },
+                { id: 'done', label: 'Published / Closed' },
+                { id: 'quarantine', label: `Quarantined (${submissions.filter((s) => s.status === 'quarantine').length})` },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={`kd-seg-btn ${queueFilter === tab.id ? 'active' : ''}`}
+                  onClick={() => setQueueFilter(tab.id)}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowManual((v) => !v)}>
+              {showManual ? 'Close Manual Entry' : '+ Type Note / Q&A'}
+            </button>
           </div>
-          <textarea className="input" rows={4} value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Paste proposed answer or reference content…" required />
-          <div>
-            <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>Submit &amp; Wake Curator</button>
+
+          {showManual && (
+            <form onSubmit={submitItem} className="card kd-stack" style={{ gap: 10 }}>
+              <h2 style={{ fontSize: '1.05rem' }}>Submit Candidate Precedent or Document Text</h2>
+              <div className="kd-row">
+                <select className="select" value={kind} onChange={(e) => setKind(e.target.value)}>
+                  <option value="precedent_candidate">Q&amp;A Precedent Candidate</option>
+                  <option value="source_doc">Knowledge Document / Update</option>
+                </select>
+                {kind === 'source_doc' && (
+                  <select className="select" value={knowledgeLayer} onChange={(e) => setKnowledgeLayer(e.target.value)}>
+                    <option value="core">Strong Internal Core</option>
+                    <option value="pulse">Live Pulse Update</option>
+                  </select>
+                )}
+                <select className="select" value={category} onChange={(e) => setCategory(e.target.value)}>
+                  {Object.values(CATEGORY_META).map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                </select>
+                <input className="input" style={{ flex: 1, minWidth: 240 }} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Document title or customer question" required />
+              </div>
+              <textarea className="input" rows={4} value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Paste proposed answer or reference content…" required />
+              <div>
+                <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>Submit &amp; Wake Curator</button>
+              </div>
+            </form>
+          )}
+
+          <div className="kd-stack" style={{ gap: 10 }}>
+            {filteredSubmissions.length === 0 ? (
+              <div className="card"><p className="muted" style={{ margin: 0 }}>No items in this view.</p></div>
+            ) : filteredSubmissions.map((s) => {
+              const rev = s.linkedReviewId ? reviewById.get(s.linkedReviewId) : null;
+              const stInfo = submissionStatusInfo(s.status);
+              const lInfo = layerInfo(s.knowledgeLayer || s.rawPayload?.knowledgeLayer);
+              const cInfo = categoryInfo(s.rawPayload?.category);
+              const attachments = s.rawPayload?.attachments || [];
+              return (
+                <div key={s.id} className="kd-item-card">
+                  <div className="kd-row" style={{ justifyContent: 'space-between' }}>
+                    <div className="kd-row" style={{ gap: 6 }}>
+                      <span className={`pill ${stInfo.pillClass}`}>{stInfo.label}</span>
+                      <span className={`pill ${lInfo.pillClass}`}>{lInfo.label}</span>
+                      <span className={`pill ${cInfo.pillClass}`}>{cInfo.shortLabel}</span>
+                      <span className="pill pill-subtle">{originLabel(s.originApp)}</span>
+                      {s.promptInjectionHit && <span className="pill pill-failed">Prompt Injection Blocked</span>}
+                    </div>
+                    <span className="muted" style={{ fontSize: '0.78rem' }}>
+                      {s.submissionNumber} · {formatRelativeTime(s.submittedAt || s.createdAt)}
+                    </span>
+                  </div>
+
+                  <div style={{ fontWeight: 650, fontSize: '1.02rem' }}>
+                    {s.rawPayload?.title || s.rawPayload?.question || s.id}
+                  </div>
+
+                  {s.rawPayload?.abstract && (
+                    <p className="muted" style={{ margin: 0, fontSize: '0.86rem' }}>{s.rawPayload.abstract}</p>
+                  )}
+
+                  {attachments.length > 0 && (
+                    <div className="kd-row" style={{ gap: 6 }}>
+                      {attachments.map((a, idx) => (
+                        <span key={idx} className="pill pill-subtle">
+                          Attachment: {a.filename} ({a.format?.toUpperCase() || 'file'})
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="kd-row" style={{ marginTop: 4 }}>
+                    {rev?.status === 'pending' && rev?.recommendedOptionId && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={busy}
+                        onClick={() => quickApprove(rev)}
+                      >
+                        1-Click Approve &amp; Publish
+                      </button>
+                    )}
+                    {s.linkedReviewId && (
+                      <Link href={`/reviews/${s.linkedReviewId}`} className="btn btn-secondary btn-sm">
+                        Inspect Full Diff &amp; Quotes
+                      </Link>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => copilot?.openItemChat({ page: 'submission', submissionId: s.id, threadId: s.copilotThreadId, label: s.submissionNumber })}
+                    >
+                      Chat with Curator
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
-        </form>
+        </div>
       )}
 
-      <div className="kd-row" style={{ justifyContent: 'space-between' }}>
-        <div className="kd-seg" role="tablist" aria-label="Inbox filter">
-          {[
-            { id: 'needs_review', label: `Ready for Approval (${submissions.filter((s) => s.status === 'needs_curator_review').length})` },
-            { id: 'preparing', label: `Curator Preparing (${submissions.filter((s) => s.status === 'pending_agent' || s.status === 'agent_triaging').length})` },
-            { id: 'all', label: `All (${submissions.length})` },
-            { id: 'done', label: 'Published / Closed' },
-            { id: 'quarantine', label: `Quarantined (${submissions.filter((s) => s.status === 'quarantine').length})` },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              className={`kd-seg-btn ${queueFilter === tab.id ? 'active' : ''}`}
-              onClick={() => setQueueFilter(tab.id)}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="kd-stack" style={{ gap: 10 }}>
-        {filteredSubmissions.length === 0 ? (
-          <div className="card"><p className="muted" style={{ margin: 0 }}>No items in this view.</p></div>
-        ) : filteredSubmissions.map((s) => {
-          const rev = s.linkedReviewId ? reviewById.get(s.linkedReviewId) : null;
-          const stInfo = submissionStatusInfo(s.status);
-          const lInfo = layerInfo(s.knowledgeLayer || s.rawPayload?.knowledgeLayer);
-          const cInfo = categoryInfo(s.rawPayload?.category);
-          const attachments = s.rawPayload?.attachments || [];
-          return (
-            <div key={s.id} className="kd-item-card">
-              <div className="kd-row" style={{ justifyContent: 'space-between' }}>
-                <div className="kd-row" style={{ gap: 6 }}>
-                  <span className={`pill ${stInfo.pillClass}`}>{stInfo.label}</span>
-                  <span className={`pill ${lInfo.pillClass}`}>{lInfo.label}</span>
-                  <span className={`pill ${cInfo.pillClass}`}>{cInfo.shortLabel}</span>
-                  <span className="pill pill-subtle">{originLabel(s.originApp)}</span>
-                  {s.promptInjectionHit && <span className="pill pill-failed">Prompt Injection Blocked</span>}
-                </div>
-                <span className="muted" style={{ fontSize: '0.78rem' }}>
-                  {s.submissionNumber} · {formatRelativeTime(s.submittedAt || s.createdAt)}
-                </span>
+      {/* PANE 2: FEEDERS & SYNC */}
+      {section === 'feeders' && (
+        <div className="kd-stack" style={{ gap: 16 }}>
+          {/* Auto-Discovered Paraclete Agents */}
+          <section className="card kd-stack" style={{ gap: 12 }}>
+            <div className="kd-row" style={{ justifyContent: 'space-between' }}>
+              <div>
+                <h2 style={{ fontSize: '1.08rem' }}>Auto-Discovered Paraclete Agents ({discoveredAgents.length})</h2>
+                <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.85rem' }}>
+                  Paraclete agents detected across your Google Cloud organization and Workspace domain. Connect any agent&apos;s inbox + attachments in one click.
+                </p>
               </div>
-
-              <div style={{ fontWeight: 650, fontSize: '1.02rem' }}>
-                {s.rawPayload?.title || s.rawPayload?.question || s.id}
-              </div>
-
-              {s.rawPayload?.abstract && (
-                <p className="muted" style={{ margin: 0, fontSize: '0.86rem' }}>{s.rawPayload.abstract}</p>
-              )}
-
-              {attachments.length > 0 && (
-                <div className="kd-row" style={{ gap: 6 }}>
-                  {attachments.map((a, idx) => (
-                    <span key={idx} className="pill pill-subtle">
-                      Attachment: {a.filename} ({a.format?.toUpperCase() || 'file'})
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              <div className="kd-row" style={{ marginTop: 4 }}>
-                {rev?.status === 'pending' && rev?.recommendedOptionId && (
+              <div className="kd-row" style={{ gap: 8 }}>
+                <button type="button" className="btn btn-secondary btn-sm" disabled={scanning} onClick={scanOrganization}>
+                  {scanning ? 'Scanning Org…' : 'Scan Organization'}
+                </button>
+                {unconnectedCount > 0 && (
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
-                    disabled={busy}
-                    onClick={() => quickApprove(rev)}
+                    disabled={connectingId === '__all__'}
+                    onClick={connectAllDiscovered}
                   >
-                    1-Click Approve &amp; Publish
+                    {connectingId === '__all__' ? 'Connecting All…' : `1-Click Connect All (${unconnectedCount})`}
                   </button>
                 )}
-                {s.linkedReviewId && (
-                  <Link href={`/reviews/${s.linkedReviewId}`} className="btn btn-secondary btn-sm">
-                    Inspect Full Diff &amp; Quotes
-                  </Link>
-                )}
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => copilot?.openItemChat({ page: 'submission', submissionId: s.id, threadId: s.copilotThreadId, label: s.submissionNumber })}
-                >
-                  Chat with Curator
-                </button>
               </div>
             </div>
-          );
-        })}
-      </div>
+
+            {discoveredAgents.length === 0 ? (
+              <p className="muted" style={{ margin: 0 }}>
+                No sibling Paraclete agents discovered yet. Click <strong>Scan Organization</strong> or add a custom Workspace mailbox feeder below.
+              </p>
+            ) : (
+              <div className="kd-pillars">
+                {discoveredAgents.map((agent) => {
+                  const edit = agentEdits[agent.projectId] || {};
+                  const curMailbox = edit.mailbox !== undefined ? edit.mailbox : (agent.mailbox || '');
+                  const curLayer = edit.defaultLayer || agent.defaultLayer || 'pulse';
+                  const curCategory = edit.defaultCategory || agent.defaultCategory || 'general';
+                  const setEdit = (patch) => setAgentEdits((prev) => ({
+                    ...prev,
+                    [agent.projectId]: { ...(prev[agent.projectId] || {}), ...patch },
+                  }));
+
+                  return (
+                    <div key={agent.projectId} className="kd-item-card" style={{ gap: 10 }}>
+                      <div className="kd-row" style={{ justifyContent: 'space-between' }}>
+                        <div className="kd-row" style={{ gap: 6 }}>
+                          <span className="pill pill-cyan">{agent.roleLabel || agent.agentRole || 'Paraclete Agent'}</span>
+                          <span className="pill pill-subtle" style={{ fontFamily: 'var(--font-mono)' }}>{agent.projectId}</span>
+                        </div>
+                        {agent.connected ? (
+                          <span className="pill pill-running">Connected ✓</span>
+                        ) : (
+                          <span className="pill pill-busy">Not Connected</span>
+                        )}
+                      </div>
+
+                      <div className="kd-row" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                        <div>
+                          <div style={{ fontWeight: 650, fontSize: '1.05rem' }}>{agent.agentName}</div>
+                          <div className="muted" style={{ fontSize: '0.82rem', marginTop: 2 }}>
+                            {curMailbox ? (
+                              <>
+                                <code>{curMailbox}</code>{' '}
+                                {agent.mailboxVerified && <span className="pill pill-running" style={{ marginLeft: 4 }}>Workspace Verified</span>}
+                              </>
+                            ) : (
+                              <span>Spoke OIDC push feeder (add optional Workspace mailbox to also poll Gmail + attachments)</span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {!agent.connected && (
+                        <div className="kd-stack" style={{ gap: 8 }}>
+                          {!agent.mailbox && (
+                            <input
+                              className="input"
+                              type="email"
+                              value={curMailbox}
+                              onChange={(e) => setEdit({ mailbox: e.target.value })}
+                              placeholder="Optional agent Workspace email (e.g. agent@example.com)"
+                            />
+                          )}
+                          <div className="kd-row" style={{ gap: 8 }}>
+                            <select className="select" value={curLayer} onChange={(e) => setEdit({ defaultLayer: e.target.value })}>
+                              <option value="pulse">Feed → Live Pulse</option>
+                              <option value="core">Feed → Core Canon</option>
+                            </select>
+                            <select className="select" value={curCategory} onChange={(e) => setEdit({ defaultCategory: e.target.value })}>
+                              {Object.values(CATEGORY_META).map((c) => <option key={c.id} value={c.id}>{c.shortLabel}</option>)}
+                            </select>
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              style={{ marginLeft: 'auto' }}
+                              disabled={connectingId === agent.projectId}
+                              onClick={() => connectAgent(agent)}
+                            >
+                              {connectingId === agent.projectId ? 'Connecting…' : '1-Click Connect'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {agent.connected && (
+                        <div className="kd-row" style={{ justifyContent: 'space-between', borderTop: '1px solid var(--border)', paddingTop: 8 }}>
+                          <span className="muted" style={{ fontSize: '0.8rem' }}>
+                            Ingested {agent.lastIngestedCount ?? 0} item(s) · Last sync: {agent.lastSyncAt ? formatRelativeTime(agent.lastSyncAt) : 'never'}
+                          </span>
+                          {agent.feederId && (
+                            <button type="button" className="btn btn-secondary btn-xs" disabled={syncing} onClick={() => syncAll(agent.feederId)}>
+                              Sync Now
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Active Connected Feeders */}
+          <section className="card kd-stack" style={{ gap: 12 }}>
+            <div className="kd-row" style={{ justifyContent: 'space-between' }}>
+              <h2 style={{ fontSize: '1.08rem' }}>Active Connected Feeders ({feeders.length})</h2>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowCustomFeeder((v) => !v)}>
+                {showCustomFeeder ? 'Close Custom Form' : '+ Connect Custom Mailbox Feeder'}
+              </button>
+            </div>
+
+            {showCustomFeeder && (
+              <form onSubmit={addCustomFeeder} className="kd-item-card" style={{ gap: 10, background: 'var(--surface-2)' }}>
+                <div className="kd-row">
+                  <input
+                    className="input"
+                    style={{ flex: 1.5, minWidth: 210 }}
+                    type="email"
+                    value={feederMailbox}
+                    onChange={(e) => setFeederMailbox(e.target.value)}
+                    placeholder="Workspace email (e.g. support@example.com)"
+                    required
+                  />
+                  <input
+                    className="input"
+                    style={{ flex: 1, minWidth: 160 }}
+                    value={feederAgentName}
+                    onChange={(e) => setFeederAgentName(e.target.value)}
+                    placeholder="Agent or Team Name"
+                  />
+                  <select className="select" value={feederLayer} onChange={(e) => setFeederLayer(e.target.value)}>
+                    <option value="pulse">Feed into Live Pulse</option>
+                    <option value="core">Feed into Core Canon</option>
+                  </select>
+                  <select className="select" value={feederCategory} onChange={(e) => setFeederCategory(e.target.value)}>
+                    {Object.values(CATEGORY_META).map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                  </select>
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>+ Add Feeder</button>
+                </div>
+              </form>
+            )}
+
+            {feeders.length === 0 ? (
+              <p className="muted" style={{ margin: 0 }}>No feeders configured yet.</p>
+            ) : feeders.map((f) => {
+              const cInfo = categoryInfo(f.defaultCategory);
+              return (
+                <div key={f.id} className="kd-item-card">
+                  <div className="kd-row" style={{ justifyContent: 'space-between' }}>
+                    <div className="kd-row" style={{ gap: 6 }}>
+                      <span className={`pill ${f.kind === 'curator_mailbox' ? 'pill-cyan' : 'pill-running'}`}>
+                        {f.kind === 'curator_mailbox' ? 'Curator Direct Inbox' : (f.kind === 'spoke_agent' ? 'Spoke OIDC Push Feeder' : 'Agent Inbox Feeder')}
+                      </span>
+                      <span className={`pill ${cInfo.pillClass}`}>{cInfo.shortLabel}</span>
+                      <span className="pill pill-subtle">{f.defaultLayer === 'pulse' ? 'Live Pulse' : 'Core Canon'}</span>
+                    </div>
+                    <div className="kd-row" style={{ gap: 6 }}>
+                      <button type="button" className="btn btn-secondary btn-xs" disabled={syncing} onClick={() => syncAll(f.id)}>
+                        Sync Now
+                      </button>
+                      {f.kind !== 'curator_mailbox' && (
+                        <button type="button" className="btn btn-ghost btn-xs" disabled={busy} onClick={() => removeFeeder(f.id)}>
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div style={{ fontWeight: 650, fontSize: '1rem' }}>
+                    {f.name} {f.mailbox ? <>· <code>{f.mailbox}</code></> : (f.spokeProjectId ? <>· <code>{f.spokeProjectId}</code></> : null)}
+                  </div>
+                  <div className="muted" style={{ fontSize: '0.82rem' }}>
+                    Ingested {f.lastIngestedCount ?? 0} message(s) · Last sync: {f.lastSyncAt ? formatRelativeTime(f.lastSyncAt) : 'never'}
+                    {f.lastError && <span style={{ color: 'var(--danger)' }}> · Last error: {f.lastError}</span>}
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+        </div>
+      )}
     </div>
   );
 }
