@@ -43,6 +43,23 @@ test('1-click review staging enforces zero PII leak and publishes clean canon', 
   assert.equal(decision.precedent.approvedAnswer, 'Keys rotate every 90 days.');
   assert.equal(decision.precedent.sourceOrigin, 'curator_approved');
 
+  const { review: aliasRev } = await stageReview(ctx, {
+    submissionId: submission.id,
+    actionType: 'publish_new_precedent',
+    title: 'Alias option test',
+    executiveSummary: 'Custom approve option alias.',
+    sanitizedProposal: {
+      category: 'security',
+      question: 'Backup retention?',
+      approvedAnswer: '30 days.',
+    },
+    options: [{ id: 'approve_publish', label: 'Approve & Publish', action: 'approve' }],
+    recommendedOptionId: 'approve_publish',
+  }, agent);
+  const aliasDecision = await decideReview(ctx, aliasRev.id, { optionId: 'approve_publish' }, admin);
+  assert.equal(aliasDecision.ok, true);
+  assert.equal(aliasDecision.precedent.approvedAnswer, '30 days.');
+
   const cleanup = await cleanupSimulationAll(ctx, admin);
   assert.equal(cleanup.ok, true);
   assert.equal((await ctx.defaultDb.listCollection('company_precedents')).length, 0);
