@@ -5,11 +5,12 @@ import { listReviews } from '@/lib/kb/reviews.mjs';
 import { listContradictions } from '@/lib/kb/contradictions.mjs';
 import { listChases } from '@/lib/kb/chases.mjs';
 import { listFeeders } from '@/lib/kb/feeders.mjs';
+import { listEngagements } from '@/lib/kb/engagements.mjs';
 
 export const dynamic = 'force-dynamic';
 
 export const GET = apiHandler(async ({ ctx, actor }) => {
-  const [inst, org, submissions, reviews, conflicts, chases, sources, precedents, feeders] = await Promise.all([
+  const [inst, org, submissions, reviews, conflicts, chases, sources, precedents, feeders, engagements] = await Promise.all([
     ctx.defaultDb.read('agent/instance').catch(() => null),
     ctx.db.read('org_settings/default').catch(() => null),
     listSubmissions(ctx, { limit: 120 }),
@@ -19,6 +20,7 @@ export const GET = apiHandler(async ({ ctx, actor }) => {
     listCompanySources(ctx),
     listCompanyPrecedents(ctx),
     listFeeders(ctx),
+    listEngagements(ctx, { status: 'open', limit: 100 }),
   ]);
 
   const pendingReviews = reviews.reviews.filter((r) => r.status === 'pending' || r.status === 'revision_requested');
@@ -63,6 +65,7 @@ export const GET = apiHandler(async ({ ctx, actor }) => {
       activePrecedents: precedents.length,
       activeFeeders: feeders.filter((f) => f.enabled !== false).length,
       totalFeeders: feeders.length,
+      openEngagements: engagements.total || 0,
     },
     facets,
     pendingReviews: pendingReviews.slice(0, 8),

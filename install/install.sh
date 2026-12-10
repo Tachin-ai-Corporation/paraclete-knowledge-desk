@@ -8,6 +8,7 @@ ADMIN_EMAIL=""
 REPO="Tachin-ai-Corporation/paraclete-knowledge-desk"
 REF="main"
 SPOKE_PROJECTS=()
+LINK_SPOKE_PUSH=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -17,6 +18,7 @@ while [[ $# -gt 0 ]]; do
     --repo) REPO="$2"; shift 2 ;;
     --ref) REF="$2"; shift 2 ;;
     --allow-spoke-project) SPOKE_PROJECTS+=("$2"); shift 2 ;;
+    --link-spoke-push) LINK_SPOKE_PUSH=1; shift ;;
     *) echo "Unknown flag: $1" >&2; exit 1 ;;
   esac
 done
@@ -151,6 +153,10 @@ for spoke in "${SPOKE_PROJECTS[@]}"; do
     gcloud run services add-iam-policy-binding "$WORKER_SERVICE" --region="$REGION" --project="$PROJECT" \
       --member="$sa_member" --role="roles/run.invoker" --quiet >/dev/null 2>&1 || true
   done
+  if [[ "$LINK_SPOKE_PUSH" -eq 1 ]]; then
+    gcloud projects add-iam-policy-binding "$spoke" \
+      --member="serviceAccount:${DESK_SA}" --role="roles/datastore.user" --condition=None --quiet >/dev/null 2>&1 || true
+  fi
 done
 
 # 7. Deploy Direct-IAP human portal (`knowledge-desk`)

@@ -22,6 +22,7 @@ export default function InboxPage() {
   const [reviews, setReviews] = useState([]);
   const [feeders, setFeeders] = useState([]);
   const [discoveredAgents, setDiscoveredAgents] = useState([]);
+  const [engagements, setEngagements] = useState([]);
   const [agentEdits, setAgentEdits] = useState({}); // projectId -> { mailbox, defaultLayer, defaultCategory }
 
   const [queueFilter, setQueueFilter] = useState('needs_review'); // 'needs_review' | 'preparing' | 'all' | 'quarantine' | 'done'
@@ -42,6 +43,7 @@ export default function InboxPage() {
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [connectingId, setConnectingId] = useState('');
+  const [engagingId, setEngagingId] = useState('');
   const [syncing, setSyncing] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
@@ -62,16 +64,18 @@ export default function InboxPage() {
   };
 
   const load = useCallback(async () => {
-    const [sRes, rRes, fRes, dRes] = await Promise.all([
+    const [sRes, rRes, fRes, dRes, eRes] = await Promise.all([
       fetch('/api/v1/submissions?limit=80'),
       fetch('/api/v1/reviews?limit=80'),
       fetch('/api/v1/feeders'),
       fetch('/api/v1/feeders/discover'),
+      fetch('/api/v1/engagements?limit=30'),
     ]);
     if (sRes.ok) setSubmissions((await sRes.json()).submissions || []);
     if (rRes.ok) setReviews((await rRes.json()).reviews || []);
     if (fRes.ok) setFeeders((await fRes.json()).feeders || []);
     if (dRes.ok) setDiscoveredAgents((await dRes.json()).agents || []);
+    if (eRes.ok) setEngagements((await eRes.json()).engagements || []);
   }, []);
 
   useEffect(() => {
@@ -277,6 +281,52 @@ export default function InboxPage() {
     }
   }
 
+  async function engageAgents(feederId = '') {
+    setEngagingId(feederId || '__all__');
+    setMsg('');
+    setErr('');
+    try {
+      const res = await fetch('/api/v1/engagements', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(feederId ? { feederId } : { engageAll: true }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      setMsg(`Sent ${json.count ?? 0} knowledge check-in(s) to connected agent(s).`);
+      await load();
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setEngagingId('');
+    }
+  }
+
+  async function updateFeederSchedule(feeder, cadenceValue) {
+    setBusy(true);
+    setMsg('');
+    setErr('');
+    try {
+      const patch = cadenceValue === 'manual'
+        ? { autoEngage: false }
+        : { autoEngage: true, engageIntervalHours: Number(cadenceValue) || 24 };
+      const res = await fetch(`/api/v1/feeders/${encodeURIComponent(feeder.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      setMsg(`Updated auto-engage schedule for "${feeder.name}".`);
+      await load();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const pendingReviewCount = submissions.filter((s) => s.status === 'needs_curator_review').length;
   const unconnectedCount = discoveredAgents.filter((a) => !a.connected).length;
   const reviewById = new Map(reviews.map((r) => [r.id, r]));
@@ -404,6 +454,12 @@ export default function InboxPage() {
                     <p className="muted" style={{ margin: 0, fontSize: '0.86rem' }}>{s.rawPayload.abstract}</p>
                   )}
 
+                  {s.rawPayload?.agentRationale && (
+                    <div className="muted" style={{ fontSize: '0.82rem', padding: '6px 10px', background: 'var(--surface-2)', borderRadius: 8 }}>
+                      <strong>Why {s.rawPayload?.originAgent || 'agent'} shared this:</strong> {s.rawPayload.agentRationale}
+                    </div>
+                  )}
+
                   {attachments.length > 0 && (
                     <div className="kd-row" style={{ gap: 6 }}>
                       {attachments.map((a, idx) => (
@@ -461,6 +517,16 @@ export default function InboxPage() {
                 <button type="button" className="btn btn-secondary btn-sm" disabled={scanning} onClick={scanOrganization}>
                   {scanning ? 'Scanning Org…' : 'Scan Organization'}
                 </button>
+                {feeders.some((f) => f.kind !== 'curator_mailbox' && f.enabled !== false) && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={engagingId === '__all__'}
+                    onClick={() => engageAgents()}
+                  >
+                    {engagingId === '__all__' ? 'Engaging Agents…' : 'Engage Connected Agents'}
+                  </button>
+                )}
                 {unconnectedCount > 0 && (
                   <button
                     type="button"
@@ -558,9 +624,19 @@ export default function InboxPage() {
                             Ingested {agent.lastIngestedCount ?? 0} item(s) · Last sync: {agent.lastSyncAt ? formatRelativeTime(agent.lastSyncAt) : 'never'}
                           </span>
                           {agent.feederId && (
-                            <button type="button" className="btn btn-secondary btn-xs" disabled={syncing} onClick={() => syncAll(agent.feederId)}>
-                              Sync Now
-                            </button>
+                            <div className="kd-row" style={{ gap: 6 }}>
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-xs"
+                                disabled={engagingId === agent.feederId}
+                                onClick={() => engageAgents(agent.feederId)}
+                              >
+                                {engagingId === agent.feederId ? 'Asking…' : 'Ask for Updates'}
+                              </button>
+                              <button type="button" className="btn btn-secondary btn-xs" disabled={syncing} onClick={() => syncAll(agent.feederId)}>
+                                Sync Now
+                              </button>
+                            </div>
                           )}
                         </div>
                       )}
@@ -615,6 +691,7 @@ export default function InboxPage() {
               <p className="muted" style={{ margin: 0 }}>No feeders configured yet.</p>
             ) : feeders.map((f) => {
               const cInfo = categoryInfo(f.defaultCategory);
+              const cadenceValue = f.autoEngage === false ? 'manual' : String(f.engageIntervalHours || 24);
               return (
                 <div key={f.id} className="kd-item-card">
                   <div className="kd-row" style={{ justifyContent: 'space-between' }}>
@@ -626,6 +703,30 @@ export default function InboxPage() {
                       <span className="pill pill-subtle">{f.defaultLayer === 'pulse' ? 'Live Pulse' : 'Core Canon'}</span>
                     </div>
                     <div className="kd-row" style={{ gap: 6 }}>
+                      {f.kind !== 'curator_mailbox' && (
+                        <>
+                          <select
+                            className="select"
+                            aria-label={`Auto-engage schedule for ${f.name}`}
+                            value={cadenceValue}
+                            disabled={busy}
+                            onChange={(e) => updateFeederSchedule(f, e.target.value)}
+                          >
+                            <option value="6">Auto-Engage: Every 6h</option>
+                            <option value="24">Auto-Engage: Every 24h</option>
+                            <option value="168">Auto-Engage: Weekly</option>
+                            <option value="manual">Auto-Engage: Manual Only</option>
+                          </select>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-xs"
+                            disabled={engagingId === f.id}
+                            onClick={() => engageAgents(f.id)}
+                          >
+                            {engagingId === f.id ? 'Asking…' : 'Ask for Updates'}
+                          </button>
+                        </>
+                      )}
                       <button type="button" className="btn btn-secondary btn-xs" disabled={syncing} onClick={() => syncAll(f.id)}>
                         Sync Now
                       </button>
@@ -640,9 +741,77 @@ export default function InboxPage() {
                     {f.name} {f.mailbox ? <>· <code>{f.mailbox}</code></> : (f.spokeProjectId ? <>· <code>{f.spokeProjectId}</code></> : null)}
                   </div>
                   <div className="muted" style={{ fontSize: '0.82rem' }}>
-                    Ingested {f.lastIngestedCount ?? 0} message(s) · Last sync: {f.lastSyncAt ? formatRelativeTime(f.lastSyncAt) : 'never'}
+                    Ingested {f.lastIngestedCount ?? 0} message(s) · Served {f.lastServedCount ?? 0} check-in item(s) · Last sync: {f.lastSyncAt ? formatRelativeTime(f.lastSyncAt) : 'never'} · Last check-in: {f.lastEngagedAt ? formatRelativeTime(f.lastEngagedAt) : 'never'}
                     {f.lastError && <span style={{ color: 'var(--danger)' }}> · Last error: {f.lastError}</span>}
                   </div>
+                </div>
+              );
+            })}
+          </section>
+
+          {/* Bob <-> Agent Knowledge Check-ins */}
+          <section className="card kd-stack" style={{ gap: 12 }}>
+            <div className="kd-row" style={{ justifyContent: 'space-between' }}>
+              <div>
+                <h2 style={{ fontSize: '1.08rem' }}>Bob ↔ Agent Knowledge Check-ins ({engagements.length})</h2>
+                <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.84rem' }}>
+                  Proactive check-ins sent to connected Paraclete agents and the updates or docs they served back for review.
+                </p>
+              </div>
+              {feeders.some((f) => f.kind !== 'curator_mailbox' && f.enabled !== false) && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={engagingId === '__all__'}
+                  onClick={() => engageAgents()}
+                >
+                  {engagingId === '__all__' ? 'Checking In…' : 'Engage All Due / Connected'}
+                </button>
+              )}
+            </div>
+
+            {engagements.length === 0 ? (
+              <p className="muted" style={{ margin: 0 }}>
+                No check-ins sent yet. Click <strong>Ask for Updates</strong> on a connected agent above to start auto-engaging.
+              </p>
+            ) : engagements.map((eng) => {
+              const servedCount = eng.servedSubmissions?.length || 0;
+              const statusBadge = eng.status === 'responded'
+                ? { label: `Served ${servedCount} Item${servedCount === 1 ? '' : 's'}`, pillClass: 'pill-running' }
+                : (eng.status === 'nothing_new'
+                  ? { label: 'Nothing New', pillClass: 'pill-subtle' }
+                  : { label: 'Awaiting Agent', pillClass: 'pill-busy' });
+              return (
+                <div key={eng.id} className="kd-item-card" style={{ gap: 6 }}>
+                  <div className="kd-row" style={{ justifyContent: 'space-between' }}>
+                    <div className="kd-row" style={{ gap: 6 }}>
+                      <span className={`pill ${statusBadge.pillClass}`}>{statusBadge.label}</span>
+                      <span className="pill pill-cyan">{eng.targetAgentName || eng.feederId}</span>
+                      <span className="pill pill-subtle">
+                        {eng.deliveryChannel === 'spoke_wakeup' ? 'Spoke Thread Wakeup' : 'Agent Pull Queue'}
+                      </span>
+                    </div>
+                    <span className="muted" style={{ fontSize: '0.78rem' }}>
+                      {eng.id} · {formatRelativeTime(eng.updatedAt || eng.createdAt)}
+                    </span>
+                  </div>
+                  <div className="muted" style={{ fontSize: '0.84rem' }}>
+                    {String(eng.prompt || '').split('\n').slice(0, 2).join(' ')}
+                  </div>
+                  {eng.agentReplySummary && (
+                    <div style={{ fontSize: '0.86rem' }}>
+                      <strong>Agent response:</strong> {eng.agentReplySummary}
+                    </div>
+                  )}
+                  {servedCount > 0 && (
+                    <div className="kd-row" style={{ gap: 6, marginTop: 2 }}>
+                      {eng.servedSubmissions.map((s) => (
+                        <span key={s.submissionId} className="pill pill-subtle">
+                          {s.submissionNumber}: {s.title}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
             })}
