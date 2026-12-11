@@ -9,25 +9,31 @@ export function KnowledgeDrawer({ item, onClose, onPromoted = null }) {
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [noteText, setNoteText] = useState('');
+  const [noteBusy, setNoteBusy] = useState(false);
+  const [deletingNoteId, setDeletingNoteId] = useState('');
   const [notice, setNotice] = useState('');
 
   useEffect(() => {
     setDetail(null);
     setNotice('');
+    setNoteText('');
     if (!item?.id) return;
-    if (item.hitType === 'precedent' || item.question) {
-      setDetail({ kind: 'precedent', data: item });
-      return;
-    }
+    const isPrec = item.hitType === 'precedent' || Boolean(item.question);
     let cancelled = false;
     setLoading(true);
-    fetch(`/api/v1/sources/${encodeURIComponent(item.id)}`)
+    const url = isPrec
+      ? `/api/v1/precedents/${encodeURIComponent(item.id)}`
+      : `/api/v1/sources/${encodeURIComponent(item.id)}`;
+    fetch(url)
       .then((r) => (r.ok ? r.json() : null))
       .then((json) => {
-        if (!cancelled) setDetail({ kind: 'source', data: json?.source || item });
+        if (cancelled) return;
+        const loaded = isPrec ? (json?.precedent || item) : (json?.source || item);
+        setDetail({ kind: isPrec ? 'precedent' : 'source', data: loaded });
       })
       .catch(() => {
-        if (!cancelled) setDetail({ kind: 'source', data: item });
+        if (!cancelled) setDetail({ kind: isPrec ? 'precedent' : 'source', data: item });
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -37,9 +43,12 @@ export function KnowledgeDrawer({ item, onClose, onPromoted = null }) {
 
   if (!item) return null;
   const doc = detail?.data || item;
-  const isPrecedent = detail?.kind === 'precedent' || Boolean(doc.question);
+  const isPrecedent = detail?.kind === 'precedent' || item.hitType === 'precedent' || Boolean(doc.question);
+  const itemKind = isPrecedent ? 'precedent' : 'source';
+  const notes = Array.isArray(doc.notes) ? doc.notes : [];
   const layer = layerInfo(doc.knowledgeLayer);
   const cat = categoryInfo(doc.category);
+  const curatorLabel = copilot?.agentName || 'Knowledge Curator';
 
   async function promoteToCore() {
     if (!doc?.id) return;
@@ -64,6 +73,58 @@ export function KnowledgeDrawer({ item, onClose, onPromoted = null }) {
     }
   }
 
+  async function handleAddNote(e) {
+    e.preventDefault();
+    const text = noteText.trim();
+    if (!text || !doc?.id) return;
+    setNoteBusy(true);
+    setNotice('');
+    try {
+      const res = await fetch('/api/v1/notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ itemId: doc.id, kind: itemKind, text }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      setDetail((prev) => ({
+        kind: itemKind,
+        data: { ...(prev?.data || doc), notes: json.notes || [], noteCount: (json.notes || []).length },
+      }));
+      setNoteText('');
+      setNotice('Note added.');
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
+    } catch (err) {
+      setNotice(err.message);
+    } finally {
+      setNoteBusy(false);
+    }
+  }
+
+  async function handleDeleteNote(noteId) {
+    if (!doc?.id || !noteId) return;
+    setDeletingNoteId(noteId);
+    setNotice('');
+    try {
+      const res = await fetch('/api/v1/notes', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ itemId: doc.id, kind: itemKind, noteId }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      setDetail((prev) => ({
+        kind: itemKind,
+        data: { ...(prev?.data || doc), notes: json.notes || [], noteCount: (json.notes || []).length },
+      }));
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
+    } catch (err) {
+      setNotice(err.message);
+    } finally {
+      setDeletingNoteId('');
+    }
+  }
+
   return (
     <div className="kd-drawer-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label={doc.title || doc.question}>
       <div className="kd-drawer-panel" onClick={(e) => e.stopPropagation()}>
@@ -75,6 +136,9 @@ export function KnowledgeDrawer({ item, onClose, onPromoted = null }) {
               {doc.isStale && <span className="pill pill-failed">Needs Refresh ({doc.ageDays}d)</span>}
               {!isPrecedent && !doc.isStale && doc.ageDays !== null && doc.ageDays !== undefined && (
                 <span className="pill pill-subtle">Verified {doc.ageDays === 0 ? 'today' : `${doc.ageDays}d ago`}</span>
+              )}
+              {notes.length > 0 && (
+                <span className="pill pill-subtle">{notes.length} note{notes.length === 1 ? '' : 's'}</span>
               )}
             </div>
             <h2 style={{ fontSize: '1.2rem' }}>{doc.title || doc.question}</h2>
@@ -144,6 +208,59 @@ export function KnowledgeDrawer({ item, onClose, onPromoted = null }) {
             </>
           )}
 
+          {/* Per-item Human Review Notes */}
+          <section className="card kd-stack" style={{ padding: 14, gap: 10, background: 'var(--surface-2)' }}>
+            <div className="kd-row" style={{ justifyContent: 'space-between' }}>
+              <div className="muted" style={{ fontSize: '0.76rem', fontWeight: 700, textTransform: 'uppercase' }}>
+                Notes &amp; Review Annotations ({notes.length})
+              </div>
+              <span className="muted" style={{ fontSize: '0.76rem' }}>Visible to reviewers &amp; agents</span>
+            </div>
+
+            {notes.length === 0 ? (
+              <p className="muted" style={{ margin: 0, fontSize: '0.84rem' }}>
+                No notes yet. Add context, caveats, or verification reminders for this knowledge item.
+              </p>
+            ) : (
+              <div className="kd-stack" style={{ gap: 8 }}>
+                {notes.map((n) => (
+                  <div key={n.id} className="card" style={{ padding: 10, background: 'var(--surface)' }}>
+                    <div className="kd-row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
+                      <span style={{ fontSize: '0.8rem', fontWeight: 600 }}>
+                        {n.authorName || n.authorEmail || 'Reviewer'} · <span className="muted" style={{ fontWeight: 400 }}>{formatRelativeTime(n.createdAt)}</span>
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-xs"
+                        disabled={deletingNoteId === n.id}
+                        onClick={() => handleDeleteNote(n.id)}
+                      >
+                        {deletingNoteId === n.id ? 'Removing…' : 'Delete'}
+                      </button>
+                    </div>
+                    <p style={{ margin: 0, fontSize: '0.86rem', whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>{n.text}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <form onSubmit={handleAddNote} className="kd-stack" style={{ gap: 8 }}>
+              <textarea
+                className="input"
+                rows={2}
+                value={noteText}
+                onChange={(e) => setNoteText(e.target.value)}
+                placeholder="Add a note, caveat, or follow-up reminder for this item…"
+                maxLength={4000}
+              />
+              <div className="kd-row" style={{ justifyContent: 'flex-end' }}>
+                <button type="submit" className="btn btn-primary btn-xs" disabled={noteBusy || !noteText.trim()}>
+                  {noteBusy ? 'Saving Note…' : 'Add Note'}
+                </button>
+              </div>
+            </form>
+          </section>
+
           <div className="kd-row" style={{ paddingTop: 8, borderTop: '1px solid var(--border)' }}>
             {!isPrecedent && doc.knowledgeLayer === 'pulse' && (
               <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={promoteToCore}>
@@ -160,7 +277,7 @@ export function KnowledgeDrawer({ item, onClose, onPromoted = null }) {
               className="btn btn-secondary btn-sm"
               onClick={() => copilot?.openItemChat({ page: isPrecedent ? 'precedent' : 'source', label: doc.title || doc.question, sourceId: doc.id })}
             >
-              Ask Bob about this
+              Ask {curatorLabel} about this
             </button>
           </div>
         </div>

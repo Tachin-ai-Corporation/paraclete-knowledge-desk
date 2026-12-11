@@ -7,6 +7,7 @@ REGION="us-central1"
 ADMIN_EMAIL=""
 REPO="Tachin-ai-Corporation/paraclete-knowledge-desk"
 REF="main"
+AGENT_NAME=""
 SPOKE_PROJECTS=()
 LINK_SPOKE_PUSH=0
 
@@ -15,6 +16,7 @@ while [[ $# -gt 0 ]]; do
     --project) PROJECT="$2"; shift 2 ;;
     --region) REGION="$2"; shift 2 ;;
     --admin) ADMIN_EMAIL="$2"; shift 2 ;;
+    --agent-name) AGENT_NAME="$2"; shift 2 ;;
     --repo) REPO="$2"; shift 2 ;;
     --ref) REF="$2"; shift 2 ;;
     --allow-spoke-project) SPOKE_PROJECTS+=("$2"); shift 2 ;;
@@ -114,8 +116,25 @@ fi
 # 5. Discover host Paraclete metadata + build env vars
 ACCESS_TOKEN="$(gcloud auth print-access-token | tr -d '\r\n')"
 AGENT_METADATA="$(curl -sS -H "Authorization: Bearer ${ACCESS_TOKEN}" "https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/(default)/documents/agent/instance" || true)"
+ORG_METADATA="$(curl -sS -H "Authorization: Bearer ${ACCESS_TOKEN}" "https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/${DB_NAME}/documents/org_settings/default" || true)"
+VM_METADATA_JSON="$(gcloud compute instances list --project="$PROJECT" --filter="name=paraclete" --format="json(metadata.items)" 2>/dev/null || echo '[]')"
 DASHBOARD_URL="$(gcloud run services describe paraclete --region="$REGION" --project="$PROJECT" --format='value(status.url)' 2>/dev/null | tr -d '\r' || true)"
-AGENT_NAME="$(printf '%s' "$AGENT_METADATA" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')||'{}'); console.log(d.fields?.agent_name?.stringValue || 'Knowledge Curator');" 2>/dev/null | tr -d '\r' || echo 'Knowledge Curator')"
+if [[ -z "$AGENT_NAME" ]]; then
+  AGENT_NAME="$(AGENT_METADATA="$AGENT_METADATA" ORG_METADATA="$ORG_METADATA" VM_METADATA_JSON="$VM_METADATA_JSON" node -e '
+    const inst = JSON.parse(process.env.AGENT_METADATA || "{}");
+    const org = JSON.parse(process.env.ORG_METADATA || "{}");
+    let vmName = "";
+    try {
+      const vms = JSON.parse(process.env.VM_METADATA_JSON || "[]");
+      const items = vms?.[0]?.metadata?.items || [];
+      vmName = items.find((i) => i.key === "paraclete-agent-name")?.value || "";
+    } catch {}
+    const fromInst = inst.fields?.agent_name?.stringValue || "";
+    const fromOrg = org.fields?.agentName?.stringValue || "";
+    const resolved = fromInst || vmName || (fromOrg && fromOrg !== "Knowledge Curator" ? fromOrg : "") || "Knowledge Curator";
+    console.log(resolved.trim());
+  ' 2>/dev/null | tr -d '\r' || echo 'Knowledge Curator')"
+fi
 
 COMMON_ENV="KNOWLEDGE_DESK_PROJECT=${PROJECT},KNOWLEDGE_DESK_PROJECT_NUMBER=${PROJECT_NUMBER},KNOWLEDGE_DESK_REGION=${REGION},KNOWLEDGE_DESK_DB=${DB_NAME},KNOWLEDGE_DESK_SA=${DESK_SA},PARACLETE_AGENT_SA=${AGENT_SA},KNOWLEDGE_DESK_DWD_SA=${DWD_SA},PARACLETE_BUCKET=${PROJECT}-paraclete,PARACLETE_AGENT_NAME=${AGENT_NAME},PARACLETE_DASHBOARD_URL=${DASHBOARD_URL}"
 
@@ -277,7 +296,7 @@ async function main() {
               label: { stringValue: "Knowledge Desk" },
               description: { stringValue: "Organizational knowledge curation workspace backed by the Knowledge Curator Paraclete agent" },
               status: { stringValue: "ready" },
-              version: { stringValue: "0.2.1" },
+              version: { stringValue: "0.2.2" },
               url: { stringValue: process.env.UI_URL },
               default_url: { stringValue: process.env.UI_URL },
               worker_url: { stringValue: process.env.WORKER_URL },

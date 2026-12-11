@@ -316,7 +316,7 @@ export default function OverviewPage() {
       </section>
 
       {/* Drag and drop anywhere or in this card */}
-      <DropzoneUploader compact defaultCategory={searchCat || 'general'} />
+      <DropzoneUploader compact enableGlobalDrop={false} />
 
       {/* Needs Your Eye: 1-Click Reviews + Conflicts/Stale */}
       <div className="kd-pillars">
@@ -411,10 +411,10 @@ export default function OverviewPage() {
           <div>
             <h2 style={{ fontSize: '1.12rem' }}>Browse by Knowledge Category</h2>
             <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.86rem' }}>
-              Organized internal knowledge pillars — click any category to view its Core docs, Precedents, or add internal sources.
+              Organized internal knowledge pillars — click any category to review Core docs &amp; Q&amp;As, or connect sources in Inbox.
             </p>
           </div>
-          <Link href="/knowledge?layer=core&view=presets" className="btn btn-secondary btn-sm">+ Add Categorical Sources</Link>
+          <Link href="/inbox?tab=feeders" className="btn btn-secondary btn-sm">+ Connect Sources &amp; Feeders</Link>
         </div>
 
         <div className="kd-cat-grid">

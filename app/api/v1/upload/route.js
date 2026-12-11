@@ -12,6 +12,7 @@ import {
 import { newTraceId, recordAuditEvent } from '@/lib/desk-core/audit.mjs';
 import { extractDocumentFromBuffer } from '@/lib/kb/extract.mjs';
 import { createSubmission, detectPromptInjection } from '@/lib/kb/submissions.mjs';
+import { wakeParacleteAgent } from '@/lib/desk-core/paraclete-wake.mjs';
 
 export const dynamic = 'force-dynamic';
 
@@ -71,6 +72,8 @@ export const POST = apiHandler(async ({ req, ctx, actor }) => {
     throw Object.assign(new Error('No files attached to upload'), { status: 400 });
   }
 
+  const autoClassify = !categoryRaw && !layerRaw && !directIndex;
+  const queuedSubmissions = [];
   const results = [];
   for (const file of files) {
     const extracted = await extractDocumentFromBuffer(file);
@@ -173,12 +176,13 @@ export const POST = apiHandler(async ({ req, ctx, actor }) => {
       originApp: 'upload_drop',
       sourceMatterRef: gcsUri || `drop:${file.filename}`,
       isSimulation,
-      wakeCurator,
+      wakeCurator: files.length === 1 ? wakeCurator : false,
       countHumanChars: false,
       rawPayload: {
         title,
         category,
         knowledgeLayer,
+        autoClassify,
         ownerEmail,
         attachments: [
           {
@@ -195,6 +199,10 @@ export const POST = apiHandler(async ({ req, ctx, actor }) => {
       },
     }, actor);
 
+    if (sub?.submission && sub.submission.status !== 'quarantine') {
+      queuedSubmissions.push(sub.submission);
+    }
+
     results.push({
       filename: file.filename,
       format: extracted.format,
@@ -202,10 +210,34 @@ export const POST = apiHandler(async ({ req, ctx, actor }) => {
       submission: sub.submission,
       category,
       knowledgeLayer,
+      autoClassify,
       qaRowsDetected: extracted.qaRows?.length || 0,
       needsVisionOcr: extracted.needsVisionOcr,
     });
   }
 
-  return { ok: true, count: results.length, results };
+  let batchWake = null;
+  if (files.length > 1 && wakeCurator && queuedSubmissions.length > 0) {
+    const nowMs = ctx.now();
+    const listSummary = queuedSubmissions
+      .map((s) => `- ${s.submissionNumber} (${s.id}): "${s.rawPayload?.title}"`)
+      .join('\n');
+    batchWake = await wakeParacleteAgent(ctx, {
+      eventKey: `drop_batch_${nowMs}`,
+      title: `Batch Upload (${queuedSubmissions.length} files queued for Curator staging)`,
+      entityId: queuedSubmissions[0].id,
+      entityNumber: queuedSubmissions[0].submissionNumber,
+      portalPath: '/inbox',
+      summaryLine: `${queuedSubmissions.length} dropped document(s) queued without user pre-classification`,
+      instruction: `Run kb-desk-inbox list --status pending_agent --json and inspect these dropped files together. For each item, read its content/attachments, run kb-check-pii and kb-search, classify Core Canon vs Live Pulse (or Q&A Precedents) & category, and stage a 1-click review card via kb-desk-stage create:\n${listSummary}`,
+      meta: {
+        batch_count: queuedSubmissions.length,
+        submission_ids: queuedSubmissions.map((s) => s.id),
+        origin_app: 'upload_drop',
+        isSimulation,
+      },
+    }).catch((err) => ({ error: err.message }));
+  }
+
+  return { ok: true, count: results.length, results, ...(batchWake ? { wake: batchWake } : {}) };
 }, { roles: ['admin', 'curator', 'agent', 'submitter'] });

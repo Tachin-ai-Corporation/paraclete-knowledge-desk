@@ -23,16 +23,23 @@ export default function InboxPage() {
   const [feeders, setFeeders] = useState([]);
   const [discoveredAgents, setDiscoveredAgents] = useState([]);
   const [engagements, setEngagements] = useState([]);
+  const [categories, setCategories] = useState([]);
   const [agentEdits, setAgentEdits] = useState({}); // projectId -> { mailbox, defaultLayer, defaultCategory }
   const [reviewEdits, setReviewEdits] = useState({}); // reviewId -> { knowledgeLayer, category }
 
   const [queueFilter, setQueueFilter] = useState('needs_review'); // 'needs_review' | 'preparing' | 'all' | 'quarantine' | 'done'
   const [showManual, setShowManual] = useState(false);
-  const [kind, setKind] = useState('precedent_candidate');
-  const [knowledgeLayer, setKnowledgeLayer] = useState('core');
+  const [kind, setKind] = useState('source_doc');
+  const [knowledgeLayer, setKnowledgeLayer] = useState('');
   const [title, setTitle] = useState('');
-  const [category, setCategory] = useState('security');
+  const [category, setCategory] = useState('');
   const [answer, setAnswer] = useState('');
+
+  const [showDrivePresets, setShowDrivePresets] = useState(false);
+  const [driveUrl, setDriveUrl] = useState('');
+  const [driveTitle, setDriveTitle] = useState('');
+  const [driveCat, setDriveCat] = useState('security');
+  const [driveOwner, setDriveOwner] = useState('');
 
   const [showCustomFeeder, setShowCustomFeeder] = useState(false);
   const [feederName, setFeederName] = useState('');
@@ -65,18 +72,20 @@ export default function InboxPage() {
   };
 
   const load = useCallback(async () => {
-    const [sRes, rRes, fRes, dRes, eRes] = await Promise.all([
+    const [sRes, rRes, fRes, dRes, eRes, cRes] = await Promise.all([
       fetch('/api/v1/submissions?limit=80'),
       fetch('/api/v1/reviews?limit=80'),
       fetch('/api/v1/feeders'),
       fetch('/api/v1/feeders/discover'),
       fetch('/api/v1/engagements?limit=30'),
+      fetch('/api/v1/categories'),
     ]);
     if (sRes.ok) setSubmissions((await sRes.json()).submissions || []);
     if (rRes.ok) setReviews((await rRes.json()).reviews || []);
     if (fRes.ok) setFeeders((await fRes.json()).feeders || []);
     if (dRes.ok) setDiscoveredAgents((await dRes.json()).agents || []);
     if (eRes.ok) setEngagements((await eRes.json()).engagements || []);
+    if (cRes.ok) setCategories((await cRes.json()).categories || []);
   }, []);
 
   useEffect(() => {
@@ -99,9 +108,31 @@ export default function InboxPage() {
     setMsg('');
     setErr('');
     try {
+      const autoClassify = !category && !knowledgeLayer;
       const payload = kind === 'source_doc'
-        ? { kind, originApp: 'manual', rawPayload: { title, category, knowledgeLayer, contentPreview: answer } }
-        : { kind, originApp: 'manual', rawPayload: { title, category, knowledgeLayer: 'core', question: title, approvedAnswer: answer } };
+        ? {
+          kind,
+          originApp: 'manual',
+          rawPayload: {
+            title,
+            ...(category ? { category } : {}),
+            ...(knowledgeLayer ? { knowledgeLayer } : {}),
+            autoClassify,
+            contentPreview: answer,
+          },
+        }
+        : {
+          kind,
+          originApp: 'manual',
+          rawPayload: {
+            title,
+            ...(category ? { category } : {}),
+            knowledgeLayer: knowledgeLayer || 'core',
+            autoClassify: !category,
+            question: title,
+            approvedAnswer: answer,
+          },
+        };
       const res = await fetch('/api/v1/submissions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -311,6 +342,64 @@ export default function InboxPage() {
     }
   }
 
+  async function connectDrive(e) {
+    e.preventDefault();
+    setBusy(true);
+    setErr('');
+    setMsg('');
+    try {
+      const res = await fetch('/api/v1/sources', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          drive: driveUrl,
+          title: driveTitle,
+          category: driveCat,
+          ownerEmail: driveOwner,
+          knowledgeLayer: 'core',
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      setDriveUrl('');
+      setDriveTitle('');
+      setDriveOwner('');
+      setMsg(`Queued Drive source (${json.submission?.submissionNumber || 'queued'}) for Curator review.`);
+      await load();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addPresetSource(preset) {
+    setBusy(true);
+    setErr('');
+    setMsg('');
+    try {
+      const res = await fetch('/api/v1/categories/sources', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          presetId: preset.id,
+          category: preset.category,
+          knowledgeLayer: preset.knowledgeLayer || 'core',
+          title: preset.title,
+          content: `# ${preset.title}\n\nCanonical definition under ${preset.category}. Connect your authoritative Drive link or drop the document file in Inbox to populate your organization's live specification.`,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      setMsg(`Queued "${preset.title}" under ${categoryInfo(preset.category).label}.`);
+      await load();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function updateFeederSchedule(feeder, cadenceValue) {
     setBusy(true);
     setMsg('');
@@ -377,7 +466,7 @@ export default function InboxPage() {
       {/* PANE 1: REVIEWS & INTAKE */}
       {section === 'reviews' && (
         <div className="kd-stack" style={{ gap: 14 }}>
-          <DropzoneUploader compact defaultCategory={category} />
+          <DropzoneUploader compact />
 
           <div className="kd-row" style={{ justifyContent: 'space-between' }}>
             <div className="kd-seg" role="tablist" aria-label="Inbox filter">
@@ -409,16 +498,18 @@ export default function InboxPage() {
               <h2 style={{ fontSize: '1.05rem' }}>Submit Candidate Precedent or Document Text</h2>
               <div className="kd-row">
                 <select className="select" value={kind} onChange={(e) => setKind(e.target.value)}>
-                  <option value="precedent_candidate">Q&amp;A Precedent Candidate</option>
                   <option value="source_doc">Knowledge Document / Update</option>
+                  <option value="precedent_candidate">Q&amp;A Precedent Candidate</option>
                 </select>
                 {kind === 'source_doc' && (
                   <select className="select" value={knowledgeLayer} onChange={(e) => setKnowledgeLayer(e.target.value)}>
+                    <option value="">Layer: Let Curator Classify</option>
                     <option value="core">Strong Internal Core</option>
                     <option value="pulse">Live Pulse Update</option>
                   </select>
                 )}
                 <select className="select" value={category} onChange={(e) => setCategory(e.target.value)}>
+                  <option value="">Category: Let Curator Classify</option>
                   {Object.values(CATEGORY_META).map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
                 </select>
                 <input className="input" style={{ flex: 1, minWidth: 240 }} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Document title or customer question" required />
@@ -444,8 +535,14 @@ export default function InboxPage() {
                   <div className="kd-row" style={{ justifyContent: 'space-between' }}>
                     <div className="kd-row" style={{ gap: 6 }}>
                       <span className={`pill ${stInfo.pillClass}`}>{stInfo.label}</span>
-                      <span className={`pill ${lInfo.pillClass}`}>{lInfo.label}</span>
-                      <span className={`pill ${cInfo.pillClass}`}>{cInfo.shortLabel}</span>
+                      {(s.status === 'pending_agent' || s.status === 'agent_triaging') && s.rawPayload?.autoClassify ? (
+                        <span className="pill pill-cyan">Curator Classifying</span>
+                      ) : (
+                        <>
+                          <span className={`pill ${lInfo.pillClass}`}>{lInfo.label}</span>
+                          <span className={`pill ${cInfo.pillClass}`}>{cInfo.shortLabel}</span>
+                        </>
+                      )}
                       <span className="pill pill-subtle">{originLabel(s.originApp)}</span>
                       {s.promptInjectionHit && <span className="pill pill-failed">Prompt Injection Blocked</span>}
                     </div>
@@ -858,6 +955,71 @@ export default function InboxPage() {
                 </div>
               );
             })}
+          </section>
+
+          {/* Authoritative Drive Targets & Categorical Presets (moved here from Knowledge tab) */}
+          <section className="card kd-stack" style={{ gap: 12 }}>
+            <div className="kd-row" style={{ justifyContent: 'space-between' }}>
+              <div>
+                <h2 style={{ fontSize: '1.08rem' }}>Google Drive Sources &amp; Categorical Presets</h2>
+                <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.84rem' }}>
+                  Connect authoritative Google Drive folders, Docs, or Q&amp;A Sheets, or seed recommended department reference slots.
+                </p>
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowDrivePresets((v) => !v)}>
+                {showDrivePresets ? 'Hide Presets' : '+ Connect Drive / Categorical Presets'}
+              </button>
+            </div>
+
+            {showDrivePresets && (
+              <div className="kd-stack" style={{ gap: 14 }}>
+                <form onSubmit={connectDrive} className="kd-item-card" style={{ gap: 10, background: 'var(--surface-2)' }}>
+                  <div style={{ fontWeight: 650, fontSize: '0.96rem' }}>Connect Authoritative Google Drive Folder, Doc, or Q&amp;A Sheet</div>
+                  <div className="kd-row">
+                    <input className="input" style={{ flex: 2, minWidth: 220 }} value={driveUrl} onChange={(e) => setDriveUrl(e.target.value)} placeholder="Google Drive folder, Doc, or Sheet URL / ID" required />
+                    <input className="input" style={{ flex: 1, minWidth: 160 }} value={driveTitle} onChange={(e) => setDriveTitle(e.target.value)} placeholder="Display title" />
+                    <input className="input" style={{ flex: 1, minWidth: 160 }} value={driveOwner} onChange={(e) => setDriveOwner(e.target.value)} placeholder="Owner email" />
+                    <select className="select" value={driveCat} onChange={(e) => setDriveCat(e.target.value)}>
+                      {Object.values(CATEGORY_META).map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                    </select>
+                    <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>Connect Drive Target</button>
+                  </div>
+                </form>
+
+                <div className="kd-pillars">
+                  {categories.filter((c) => c.suggestedSources?.length > 0).map((cat) => (
+                    <div key={cat.id} className="card kd-stack" style={{ gap: 10 }}>
+                      <div className="kd-row" style={{ justifyContent: 'space-between' }}>
+                        <div>
+                          <div style={{ fontWeight: 650, fontSize: '0.98rem' }}>{cat.label}</div>
+                          <div className="muted" style={{ fontSize: '0.8rem' }}>{cat.description}</div>
+                        </div>
+                        <span className="pill pill-subtle">SLA: {cat.coreFreshnessDays}d</span>
+                      </div>
+                      {cat.suggestedSources.map((preset) => (
+                        <div key={preset.id} className="kd-item-card" style={{ padding: 12, background: 'var(--surface-2)' }}>
+                          <div className="kd-row" style={{ justifyContent: 'space-between' }}>
+                            <div>
+                              <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>{preset.title}</div>
+                              <div className="muted" style={{ fontSize: '0.78rem' }}>
+                                {preset.knowledgeLayer === 'pulse' ? 'Live Pulse' : 'Core Canon'} · Owner role: {preset.ownerRole}
+                              </div>
+                            </div>
+                            {preset.connected ? (
+                              <span className="pill pill-running">Active</span>
+                            ) : (
+                              <button type="button" className="btn btn-secondary btn-xs" disabled={busy} onClick={() => addPresetSource(preset)}>
+                                + Queue Preset
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </section>
         </div>
       )}
