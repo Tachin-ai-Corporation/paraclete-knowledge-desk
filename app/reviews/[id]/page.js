@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { useCopilot } from '@/components/CopilotContext.jsx';
-import { categoryInfo, layerInfo } from '@/lib/kb/ui-meta.js';
+import { CATEGORY_META, categoryInfo, layerInfo } from '@/lib/kb/ui-meta.js';
 
 export default function ReviewDetailPage() {
   const params = useParams();
@@ -13,6 +13,15 @@ export default function ReviewDetailPage() {
   const setViewContext = copilot?.setViewContext;
   const [data, setData] = useState(null);
   const [note, setNote] = useState('');
+  const [editOpen, setEditOpen] = useState(false);
+  const [editLayer, setEditLayer] = useState('core');
+  const [editCategory, setEditCategory] = useState('general');
+  const [editTitle, setEditTitle] = useState('');
+  const [editAbstract, setEditAbstract] = useState('');
+  const [editContent, setEditContent] = useState('');
+  const [editQuestion, setEditQuestion] = useState('');
+  const [editAnswer, setEditAnswer] = useState('');
+  const [editFallback, setEditFallback] = useState('');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
@@ -34,12 +43,22 @@ export default function ReviewDetailPage() {
 
   useEffect(() => {
     if (data?.review) {
+      const r = data.review;
+      const p = r.sanitizedProposal || {};
+      setEditLayer(p.knowledgeLayer || (r.actionType === 'publish_pulse_update' ? 'pulse' : 'core'));
+      setEditCategory(p.category || 'general');
+      setEditTitle(r.title || p.title || '');
+      setEditAbstract(p.abstract || '');
+      setEditContent(p.content || '');
+      setEditQuestion(p.question || '');
+      setEditAnswer(p.approvedAnswer || '');
+      setEditFallback(p.fallbackPosition || '');
       setViewContext?.({
         page: 'review',
-        reviewId: data.review.id,
-        submissionId: data.review.submissionId || '',
-        threadId: data.review.copilotThreadId,
-        label: `Review · ${data.review.title}`,
+        reviewId: r.id,
+        submissionId: r.submissionId || '',
+        threadId: r.copilotThreadId,
+        label: `Review · ${r.title}`,
       });
     }
   }, [data?.review, setViewContext]);
@@ -49,10 +68,30 @@ export default function ReviewDetailPage() {
     setErr('');
     setMsg('');
     try {
+      const includeOverrides = decision !== 'request_revision' && rev?.status !== 'decided';
+      const overrides = includeOverrides ? {
+        category: editCategory,
+        ...(rev?.actionType === 'publish_new_source' || rev?.actionType === 'publish_pulse_update'
+          ? { knowledgeLayer: editLayer }
+          : {}),
+        ...(editOpen ? {
+          title: editTitle,
+          abstract: editAbstract,
+          content: editContent,
+          question: editQuestion,
+          approvedAnswer: editAnswer,
+          fallbackPosition: editFallback,
+        } : {}),
+      } : {};
       const res = await fetch(`/api/v1/reviews/${encodeURIComponent(id)}/decide`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...(optionId ? { optionId } : {}), ...(decision ? { decision } : {}), ...extra }),
+        body: JSON.stringify({
+          ...(optionId ? { optionId } : {}),
+          ...(decision ? { decision } : {}),
+          ...overrides,
+          ...extra,
+        }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
@@ -109,6 +148,39 @@ export default function ReviewDetailPage() {
           <h2 style={{ fontSize: '1.05rem' }}>1-Click Curation Decision</h2>
           {rev.decidedBy && <span className="muted" style={{ fontSize: '0.82rem' }}>Decided by {rev.decidedBy}</span>}
         </div>
+        {rev.status !== 'decided' && (
+          <div className="kd-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            {(rev.actionType === 'publish_new_source' || rev.actionType === 'publish_pulse_update') && (
+              <select className="select" value={editLayer} onChange={(e) => setEditLayer(e.target.value)}>
+                <option value="core">Layer: Core Canon</option>
+                <option value="pulse">Layer: Live Pulse</option>
+              </select>
+            )}
+            <select className="select" value={editCategory} onChange={(e) => setEditCategory(e.target.value)}>
+              {Object.values(CATEGORY_META).map((c) => <option key={c.id} value={c.id}>Category: {c.label}</option>)}
+            </select>
+            <button type="button" className="btn btn-secondary btn-xs" onClick={() => setEditOpen((v) => !v)}>
+              {editOpen ? 'Hide Inline Editor' : 'Edit Title / Wording Inline'}
+            </button>
+          </div>
+        )}
+        {editOpen && rev.status !== 'decided' && (
+          <div className="kd-item-card" style={{ gap: 8, background: 'var(--surface)' }}>
+            <input className="input" value={editTitle} onChange={(e) => setEditTitle(e.target.value)} placeholder="Title" />
+            {(rev.actionType === 'publish_new_source' || rev.actionType === 'publish_pulse_update') ? (
+              <>
+                <input className="input" value={editAbstract} onChange={(e) => setEditAbstract(e.target.value)} placeholder="Abstract / summary" />
+                <textarea className="input" rows={4} value={editContent} onChange={(e) => setEditContent(e.target.value)} placeholder="Source body content…" />
+              </>
+            ) : (
+              <>
+                <input className="input" value={editQuestion} onChange={(e) => setEditQuestion(e.target.value)} placeholder="Canonical question" />
+                <textarea className="input" rows={3} value={editAnswer} onChange={(e) => setEditAnswer(e.target.value)} placeholder="Approved answer (counterparties & emails must stay scrubbed)" />
+                <input className="input" value={editFallback} onChange={(e) => setEditFallback(e.target.value)} placeholder="Optional fallback position" />
+              </>
+            )}
+          </div>
+        )}
         <div className="kd-row">
           {(rev.options || []).map((opt) => (
             <button

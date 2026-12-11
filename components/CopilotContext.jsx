@@ -24,12 +24,12 @@ function mergeMessages(...lists) {
 
 function computeReplyState({ messages, missions, sending, now }) {
   if (sending) return null;
+  const active = (missions || []).find((m) => ['active', 'queued', 'planned', 'pending'].includes(m.status));
+  if (active) return { kind: 'working', title: active.title };
   const last = messages[messages.length - 1];
   if (!last || last.from === 'agent') return null;
   const age = now - instant(last.timestamp);
   if (!last.processed) return age > NOT_PICKED_UP_MS ? { kind: 'not_picked_up', id: last.id } : { kind: 'thinking' };
-  const active = (missions || []).find((m) => m.status === 'active');
-  if (active) return { kind: 'working', title: active.title };
   return age < AWAIT_REPLY_MS ? { kind: 'thinking' } : null;
 }
 

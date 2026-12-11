@@ -277,7 +277,7 @@ async function main() {
               label: { stringValue: "Knowledge Desk" },
               description: { stringValue: "Organizational knowledge curation workspace backed by the Knowledge Curator Paraclete agent" },
               status: { stringValue: "ready" },
-              version: { stringValue: "0.2.0" },
+              version: { stringValue: "0.2.1" },
               url: { stringValue: process.env.UI_URL },
               default_url: { stringValue: process.env.UI_URL },
               worker_url: { stringValue: process.env.WORKER_URL },

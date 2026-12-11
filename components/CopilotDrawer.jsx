@@ -114,7 +114,7 @@ export function CopilotDrawer() {
                 <span>{m.pending ? 'Sending…' : (m.timestamp ? new Date(m.timestamp).toLocaleTimeString() : '')}</span>
               </div>
               <div className="copilot-bubble">
-                {fromAgent ? <SafeMarkdown text={m.text} /> : <p style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{m.text}</p>}
+                {fromAgent ? <SafeMarkdown text={m.text}>{m.text}</SafeMarkdown> : <p style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{m.text}</p>}
               </div>
             </article>
           );

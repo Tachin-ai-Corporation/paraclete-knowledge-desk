@@ -52,8 +52,9 @@ function parseCells(line) {
   return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
 }
 
-export function SafeMarkdown({ children, className = '' }) {
-  const src = String(children ?? '').replace(/\r\n/g, '\n');
+export function SafeMarkdown({ text, children, className = '' }) {
+  const raw = text !== undefined && text !== null ? text : children;
+  const src = String(raw ?? '').replace(/\r\n/g, '\n');
   const lines = src.split('\n');
   const blocks = [];
   let i = 0;

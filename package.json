@@ -1,6 +1,6 @@
 {
   "name": "paraclete-knowledge-desk",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Standalone deterministic Knowledge Curation Hub, 1-click review cockpit, contradiction tracker, and Curator Copilot workspace for Paraclete.",
   "license": "MIT",

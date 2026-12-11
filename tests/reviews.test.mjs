@@ -60,6 +60,32 @@ test('1-click review staging enforces zero PII leak and publishes clean canon', 
   assert.equal(aliasDecision.ok, true);
   assert.equal(aliasDecision.precedent.approvedAnswer, '30 days.');
 
+  // Inline human reclassify & edit before publishing a Pulse update as Core Canon
+  const { review: overrideRev } = await stageReview(ctx, {
+    submissionId: submission.id,
+    actionType: 'publish_pulse_update',
+    title: 'Draft Product Security Note',
+    executiveSummary: 'Needs classification review.',
+    sanitizedProposal: {
+      category: 'product',
+      knowledgeLayer: 'pulse',
+      title: 'Draft Product Security Note',
+      content: 'Initial draft security summary.',
+    },
+  }, agent);
+  const overrideDecision = await decideReview(ctx, overrideRev.id, {
+    optionId: 'opt_approve_pulse',
+    knowledgeLayer: 'core',
+    category: 'security',
+    title: 'Canonical Security Note',
+    content: 'Verified core security policy summary.',
+  }, admin);
+  assert.equal(overrideDecision.ok, true);
+  assert.equal(overrideDecision.source.knowledgeLayer, 'core');
+  assert.equal(overrideDecision.source.category, 'security');
+  assert.equal(overrideDecision.source.title, 'Canonical Security Note');
+  assert.equal(overrideDecision.review.sanitizedProposal.knowledgeLayer, 'core');
+
   const cleanup = await cleanupSimulationAll(ctx, admin);
   assert.equal(cleanup.ok, true);
   assert.equal((await ctx.defaultDb.listCollection('company_precedents')).length, 0);

@@ -34,10 +34,17 @@ export const GET = apiHandler(async ({ ctx, actor }) => {
   const sevenDaysAgo = ctx.now() - 7 * 86_400_000;
   const recentPulseCount = pulseItems.filter((p) => (Date.parse(p.updatedAt || p.createdAt || '') || 0) >= sevenDaysAgo).length;
 
+  const configuredName = String(org?.agentName || '').trim();
+  const resolvedAgentName = (configuredName && configuredName !== 'Knowledge Curator' ? configuredName : '')
+    || inst?.agent_name
+    || configuredName
+    || ctx.config.agentName
+    || 'Knowledge Curator';
+
   return {
     actor,
     org: {
-      agentName: org?.agentName || inst?.agent_name || ctx.config.agentName || 'Knowledge Curator',
+      agentName: resolvedAgentName,
       agentDashboardUrl: org?.agentDashboardUrl || ctx.config.agentDashboardUrl || null,
       inboxAddress: org?.inboxAddress || 'kb@example.com',
       allowedSpokeProjects: org?.allowedSpokeProjects || [],

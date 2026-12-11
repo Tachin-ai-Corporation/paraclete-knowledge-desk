@@ -24,6 +24,7 @@ export default function InboxPage() {
   const [discoveredAgents, setDiscoveredAgents] = useState([]);
   const [engagements, setEngagements] = useState([]);
   const [agentEdits, setAgentEdits] = useState({}); // projectId -> { mailbox, defaultLayer, defaultCategory }
+  const [reviewEdits, setReviewEdits] = useState({}); // reviewId -> { knowledgeLayer, category }
 
   const [queueFilter, setQueueFilter] = useState('needs_review'); // 'needs_review' | 'preparing' | 'all' | 'quarantine' | 'done'
   const [showManual, setShowManual] = useState(false);
@@ -120,16 +121,23 @@ export default function InboxPage() {
     }
   }
 
-  async function quickApprove(rev) {
+  async function quickApprove(rev, overrides = {}) {
     if (!rev?.id || !rev?.recommendedOptionId) return;
     setBusy(true);
     setMsg('');
     setErr('');
     try {
+      const revEdit = reviewEdits[rev.id] || {};
+      const bodyPayload = {
+        optionId: rev.recommendedOptionId,
+        ...(revEdit.category ? { category: revEdit.category } : {}),
+        ...(revEdit.knowledgeLayer ? { knowledgeLayer: revEdit.knowledgeLayer } : {}),
+        ...overrides,
+      };
       const res = await fetch(`/api/v1/reviews/${encodeURIComponent(rev.id)}/decide`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ optionId: rev.recommendedOptionId }),
+        body: JSON.stringify(bodyPayload),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
@@ -470,20 +478,55 @@ export default function InboxPage() {
                     </div>
                   )}
 
-                  <div className="kd-row" style={{ marginTop: 4 }}>
-                    {rev?.status === 'pending' && rev?.recommendedOptionId && (
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        disabled={busy}
-                        onClick={() => quickApprove(rev)}
-                      >
-                        1-Click Approve &amp; Publish
-                      </button>
-                    )}
+                  <div className="kd-row" style={{ marginTop: 4, flexWrap: 'wrap', gap: 8 }}>
+                    {rev?.status === 'pending' && rev?.recommendedOptionId && (() => {
+                      const revProp = rev.sanitizedProposal || {};
+                      const curLayer = reviewEdits[rev.id]?.knowledgeLayer
+                        || revProp.knowledgeLayer
+                        || (rev.actionType === 'publish_pulse_update' ? 'pulse' : 'core');
+                      const curCat = reviewEdits[rev.id]?.category || revProp.category || 'general';
+                      const setRevEdit = (patch) => setReviewEdits((prev) => ({
+                        ...prev,
+                        [rev.id]: { ...(prev[rev.id] || {}), ...patch },
+                      }));
+                      const showLayerSelect = rev.actionType === 'publish_new_source' || rev.actionType === 'publish_pulse_update';
+                      return (
+                        <>
+                          {showLayerSelect && (
+                            <select
+                              className="select"
+                              aria-label={`Layer for ${rev.title}`}
+                              value={curLayer}
+                              disabled={busy}
+                              onChange={(e) => setRevEdit({ knowledgeLayer: e.target.value })}
+                            >
+                              <option value="core">Layer: Core Canon</option>
+                              <option value="pulse">Layer: Live Pulse</option>
+                            </select>
+                          )}
+                          <select
+                            className="select"
+                            aria-label={`Category for ${rev.title}`}
+                            value={curCat}
+                            disabled={busy}
+                            onChange={(e) => setRevEdit({ category: e.target.value })}
+                          >
+                            {Object.values(CATEGORY_META).map((c) => <option key={c.id} value={c.id}>Cat: {c.shortLabel}</option>)}
+                          </select>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={busy}
+                            onClick={() => quickApprove(rev)}
+                          >
+                            1-Click Approve &amp; Publish
+                          </button>
+                        </>
+                      );
+                    })()}
                     {s.linkedReviewId && (
                       <Link href={`/reviews/${s.linkedReviewId}`} className="btn btn-secondary btn-sm">
-                        Inspect Full Diff &amp; Quotes
+                        Edit &amp; Inspect Diff
                       </Link>
                     )}
                     <button
