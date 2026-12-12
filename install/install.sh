@@ -10,6 +10,7 @@ REF="main"
 AGENT_NAME=""
 SPOKE_PROJECTS=()
 LINK_SPOKE_PUSH=0
+NO_ORG_SPOKES=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -21,6 +22,7 @@ while [[ $# -gt 0 ]]; do
     --ref) REF="$2"; shift 2 ;;
     --allow-spoke-project) SPOKE_PROJECTS+=("$2"); shift 2 ;;
     --link-spoke-push) LINK_SPOKE_PUSH=1; shift ;;
+    --no-org-spokes) NO_ORG_SPOKES=1; shift ;;
     *) echo "Unknown flag: $1" >&2; exit 1 ;;
   esac
 done
@@ -160,17 +162,49 @@ if [[ -n "$ACTIVE_USER" && "$ACTIVE_USER" == *@* ]]; then
     --member="user:${ACTIVE_USER}" --role="roles/run.invoker" --quiet >/dev/null || true
 fi
 
-# Grant cross-project spoke access (`roles/datastore.viewer` on Hub + `roles/run.invoker` on worker)
+# Grant cross-project read-only Hub access strictly on Hub `$PROJECT` (`roles/datastore.viewer` + `roles/browser` + `roles/run.invoker` + `roles/storage.objectViewer`)
+DISCOVERED_AGENTS_JSON="$(gcloud projects list --filter="labels.paraclete:*" --format="json(projectId,name,labels)" 2>/dev/null || echo "[]")"
+AUTO_SPOKES_RAW="$(PROJECT="$PROJECT" NO_ORG_SPOKES="$NO_ORG_SPOKES" ORG_METADATA="$ORG_METADATA" DISCOVERED_AGENTS_JSON="$DISCOVERED_AGENTS_JSON" node -e '
+  const set = new Set();
+  try {
+    const org = JSON.parse(process.env.ORG_METADATA || "{}");
+    for (const v of (org.fields?.allowedSpokeProjects?.arrayValue?.values || [])) {
+      const p = String(v?.stringValue || "").trim();
+      if (p && p !== process.env.PROJECT) set.add(p);
+    }
+  } catch {}
+  if (process.env.NO_ORG_SPOKES !== "1") {
+    try {
+      for (const a of (JSON.parse(process.env.DISCOVERED_AGENTS_JSON || "[]") || [])) {
+        const p = String(a?.projectId || "").trim();
+        if (p && p !== process.env.PROJECT) set.add(p);
+      }
+    } catch {}
+  }
+  console.log([...set].join("\n"));
+' 2>/dev/null || true)"
+while IFS= read -r discovered_spoke; do
+  [[ -z "$discovered_spoke" ]] && continue
+  SPOKE_PROJECTS+=("$discovered_spoke")
+done <<< "$AUTO_SPOKES_RAW"
+
 SPOKE_CSV=""
+SEEN_SPOKES=","
 for spoke in "${SPOKE_PROJECTS[@]}"; do
   [[ -z "$spoke" ]] && continue
+  [[ "$SEEN_SPOKES" == *",$spoke,"* ]] && continue
+  SEEN_SPOKES="${SEEN_SPOKES}${spoke},"
   SPOKE_CSV="${SPOKE_CSV:+${SPOKE_CSV},}${spoke}"
   for sa_prefix in paraclete-agent legal-desk support-desk; do
     sa_member="serviceAccount:${sa_prefix}@${spoke}.iam.gserviceaccount.com"
     gcloud projects add-iam-policy-binding "$PROJECT" \
       --member="$sa_member" --role="roles/datastore.viewer" --condition=None --quiet >/dev/null 2>&1 || true
+    gcloud projects add-iam-policy-binding "$PROJECT" \
+      --member="$sa_member" --role="roles/browser" --condition=None --quiet >/dev/null 2>&1 || true
     gcloud run services add-iam-policy-binding "$WORKER_SERVICE" --region="$REGION" --project="$PROJECT" \
       --member="$sa_member" --role="roles/run.invoker" --quiet >/dev/null 2>&1 || true
+    gcloud storage buckets add-iam-policy-binding "gs://${PROJECT}-paraclete" \
+      --member="$sa_member" --role="roles/storage.objectViewer" --quiet >/dev/null 2>&1 || true
   done
   if [[ "$LINK_SPOKE_PUSH" -eq 1 ]]; then
     gcloud projects add-iam-policy-binding "$spoke" \
@@ -237,7 +271,6 @@ fi
 DOMAIN_PART="${ACTIVE_USER##*@}"
 INTAKE_MAIL="$(curl -sS -H "Authorization: Bearer ${ACCESS_TOKEN}" "https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/(default)/documents/config/workspace_account" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')||'{}'); console.log(d.fields?.account?.stringValue || '');" 2>/dev/null | tr -d '\r\n' || true)"
 [[ -z "$INTAKE_MAIL" ]] && INTAKE_MAIL="kb@${DOMAIN_PART:-example.com}"
-DISCOVERED_AGENTS_JSON="$(gcloud projects list --filter="labels.paraclete:*" --format="json(projectId,name,labels)" 2>/dev/null || echo "[]")"
 
 ACCESS_TOKEN="$ACCESS_TOKEN" PROJECT="$PROJECT" INTAKE_MAIL="$INTAKE_MAIL" UI_URL="$UI_URL" WORKER_URL="$WORKER_URL" ACTIVE_USER="$ACTIVE_USER" DOMAIN_PART="$DOMAIN_PART" AGENT_NAME="$AGENT_NAME" DASHBOARD_URL="$DASHBOARD_URL" SPOKE_CSV="$SPOKE_CSV" DISCOVERED_AGENTS_JSON="$DISCOVERED_AGENTS_JSON" node -e '
 async function main() {
@@ -296,7 +329,7 @@ async function main() {
               label: { stringValue: "Knowledge Desk" },
               description: { stringValue: "Organizational knowledge curation workspace backed by the Knowledge Curator Paraclete agent" },
               status: { stringValue: "ready" },
-              version: { stringValue: "0.2.3" },
+              version: { stringValue: "0.2.4" },
               url: { stringValue: process.env.UI_URL },
               default_url: { stringValue: process.env.UI_URL },
               worker_url: { stringValue: process.env.WORKER_URL },

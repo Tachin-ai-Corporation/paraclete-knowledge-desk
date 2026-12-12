@@ -103,6 +103,23 @@ test('discoverParacleteAgents discovers sibling agents, excludes host project, v
   assert.equal(connAll.connectedCount, 1);
   assert.equal(connAll.feeders[0].kind, 'spoke_agent');
   assert.equal(connAll.feeders[0].id, 'feeder_agent_spoke-exec-003');
+
+  // Verify two-way Hub spoke authorization was persisted in org_settings and spoke_principals
+  const orgAfter = await ctx.db.read('org_settings/default');
+  assert.ok(orgAfter.allowedSpokeProjects.includes('spoke-support-002'));
+  assert.ok(orgAfter.allowedSpokeProjects.includes('spoke-exec-003'));
+  const spokeSa = await ctx.db.read(`spoke_principals/${`paraclete-agent@${'spoke-support-002'}.iam.gserviceaccount.com`}`);
+  assert.equal(spokeSa.active, true);
+});
+
+test('chunkDocumentText indexes long executed contracts beyond 24 sections up to 64 chunks', async () => {
+  const { chunkDocumentText } = await import('../lib/desk-core/company-knowledge.mjs');
+  const sections = [];
+  for (let i = 1; i <= 40; i += 1) {
+    sections.push(`## Section ${i}\n${'Agreement clause text describing obligations and terms. '.repeat(3)}`);
+  }
+  const res = chunkDocumentText(sections.join('\n\n'));
+  assert.equal(res.chunks.length, 40);
 });
 
 test('cleanupSimulationAll clears simulation kb_discovered_agents records', async () => {
