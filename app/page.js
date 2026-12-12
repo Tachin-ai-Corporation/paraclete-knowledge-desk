@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useCopilot } from '@/components/CopilotContext.jsx';
 import { DropzoneUploader } from '@/components/DropzoneUploader.jsx';
 import { KnowledgeDrawer } from '@/components/KnowledgeDrawer.jsx';
-import { CATEGORY_META, categoryInfo, formatRelativeTime, layerInfo, originLabel } from '@/lib/kb/ui-meta.js';
+import { CATEGORY_META, categoryInfo, formatRelativeTime, isRejectRecommended, layerInfo, originLabel } from '@/lib/kb/ui-meta.js';
 
 export default function OverviewPage() {
   const copilot = useCopilot();
@@ -94,19 +94,22 @@ export default function OverviewPage() {
     }
   }
 
-  async function quickApprove(rev) {
-    if (!rev?.id || !rev?.recommendedOptionId) return;
+  async function quickDecide(rev, extra = {}) {
+    if (!rev?.id) return;
     setDecidingId(rev.id);
     setToast('');
     try {
+      const payload = extra.decision
+        ? extra
+        : { optionId: rev.recommendedOptionId || 'opt_reject' };
       const res = await fetch(`/api/v1/reviews/${encodeURIComponent(rev.id)}/decide`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ optionId: rev.recommendedOptionId }),
+        body: JSON.stringify(payload),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
-      setToast(`Approved & published "${rev.title}".`);
+      setToast(payload.decision === 'reject' ? `Rejected "${rev.title}".` : `Approved & published "${rev.title}".`);
       await load();
       window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
     } catch (e) {
@@ -330,21 +333,35 @@ export default function OverviewPage() {
           ) : data.pendingReviews.map((r) => {
             const cInfo = categoryInfo(r.sanitizedProposal?.category);
             const lInfo = layerInfo(r.sanitizedProposal?.knowledgeLayer || (r.actionType === 'publish_pulse_update' ? 'pulse' : 'core'));
+            const rejectRec = isRejectRecommended(r);
             return (
               <div key={r.id} className="kd-item-card" style={{ gap: 6 }}>
                 <div className="kd-row" style={{ gap: 6 }}>
-                  <span className={`pill ${lInfo.pillClass}`}>{lInfo.label}</span>
+                  {rejectRec ? (
+                    <span className="pill pill-failed">Curator Recommends: Reject</span>
+                  ) : (
+                    <span className={`pill ${lInfo.pillClass}`}>{lInfo.label}</span>
+                  )}
                   <span className={`pill ${cInfo.pillClass}`}>{cInfo.shortLabel}</span>
                 </div>
                 <Link href={`/reviews/${r.id}`} style={{ fontWeight: 650, color: 'var(--fg)' }}>{r.title}</Link>
                 {r.executiveSummary && <p className="muted" style={{ margin: 0, fontSize: '0.84rem' }}>{r.executiveSummary}</p>}
                 <div className="kd-row" style={{ marginTop: 4 }}>
-                  {r.recommendedOptionId && (
+                  {rejectRec ? (
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-xs"
+                      disabled={decidingId === r.id}
+                      onClick={() => quickDecide(r, { decision: 'reject' })}
+                    >
+                      {decidingId === r.id ? 'Rejecting…' : '1-Click Reject'}
+                    </button>
+                  ) : r.recommendedOptionId && (
                     <button
                       type="button"
                       className="btn btn-primary btn-xs"
                       disabled={decidingId === r.id}
-                      onClick={() => quickApprove(r)}
+                      onClick={() => quickDecide(r)}
                     >
                       {decidingId === r.id ? 'Publishing…' : 'Approve & Publish'}
                     </button>

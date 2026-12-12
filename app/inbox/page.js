@@ -8,6 +8,7 @@ import {
   CATEGORY_META,
   categoryInfo,
   formatRelativeTime,
+  isRejectRecommended,
   layerInfo,
   originLabel,
   submissionStatusInfo,
@@ -26,6 +27,7 @@ export default function InboxPage() {
   const [categories, setCategories] = useState([]);
   const [agentEdits, setAgentEdits] = useState({}); // projectId -> { mailbox, defaultLayer, defaultCategory }
   const [reviewEdits, setReviewEdits] = useState({}); // reviewId -> { knowledgeLayer, category }
+  const [selectedIds, setSelectedIds] = useState([]); // selected submission IDs for bulk actions
 
   const [queueFilter, setQueueFilter] = useState('needs_review'); // 'needs_review' | 'preparing' | 'all' | 'quarantine' | 'done'
   const [showManual, setShowManual] = useState(false);
@@ -172,7 +174,67 @@ export default function InboxPage() {
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
-      setMsg(`Approved & published "${rev.title}".`);
+      setMsg(bodyPayload.decision === 'reject' ? `Rejected "${rev.title}".` : `Approved & published "${rev.title}".`);
+      await load();
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function quickReject(s, rev) {
+    setBusy(true);
+    setMsg('');
+    setErr('');
+    try {
+      if (rev?.id && rev?.status !== 'decided') {
+        const res = await fetch(`/api/v1/reviews/${encodeURIComponent(rev.id)}/decide`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ decision: 'reject', comment: 'Rejected from Inbox' }),
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      } else {
+        const res = await fetch('/api/v1/reviews/bulk-reject', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ submissionIds: [s.id], reason: 'Rejected from Inbox' }),
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      }
+      setSelectedIds((prev) => prev.filter((id) => id !== s.id));
+      setMsg(`Rejected "${s.rawPayload?.title || s.submissionNumber}".`);
+      await load();
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runBulkReject({ submissionIds = [], rejectAllRecommended = false } = {}) {
+    setBusy(true);
+    setMsg('');
+    setErr('');
+    try {
+      const res = await fetch('/api/v1/reviews/bulk-reject', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          submissionIds,
+          rejectAllRecommended,
+          reason: rejectAllRecommended ? 'Accepted Curator reject recommendations' : 'Bulk rejected from Inbox',
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      setSelectedIds([]);
+      setMsg(`Rejected ${json.totalRejected ?? 0} item(s).`);
       await load();
       window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
     } catch (e) {
@@ -427,6 +489,7 @@ export default function InboxPage() {
   const pendingReviewCount = submissions.filter((s) => s.status === 'needs_curator_review').length;
   const unconnectedCount = discoveredAgents.filter((a) => !a.connected).length;
   const reviewById = new Map(reviews.map((r) => [r.id, r]));
+  const recommendedRejectReviews = reviews.filter((r) => r.status === 'pending' && isRejectRecommended(r));
   const filteredSubmissions = submissions.filter((s) => {
     if (queueFilter === 'needs_review') return s.status === 'needs_curator_review';
     if (queueFilter === 'preparing') return s.status === 'pending_agent' || s.status === 'agent_triaging';
@@ -434,6 +497,20 @@ export default function InboxPage() {
     if (queueFilter === 'done') return s.status === 'approved' || s.status === 'merged' || s.status === 'rejected';
     return true;
   });
+  const rejectableInView = filteredSubmissions.filter((s) => !['approved', 'merged', 'rejected'].includes(s.status));
+  const selectedSet = new Set(selectedIds);
+  const allInViewSelected = rejectableInView.length > 0 && rejectableInView.every((s) => selectedSet.has(s.id));
+  const toggleSelect = (subId) => setSelectedIds((prev) => (
+    prev.includes(subId) ? prev.filter((id) => id !== subId) : [...prev, subId]
+  ));
+  const toggleSelectAllInView = () => {
+    if (allInViewSelected) {
+      const viewSet = new Set(rejectableInView.map((s) => s.id));
+      setSelectedIds((prev) => prev.filter((id) => !viewSet.has(id)));
+    } else {
+      setSelectedIds((prev) => [...new Set([...prev, ...rejectableInView.map((s) => s.id)])]);
+    }
+  };
 
   return (
     <div className="kd-stack">
@@ -521,11 +598,56 @@ export default function InboxPage() {
             </form>
           )}
 
+          {(rejectableInView.length > 0 || recommendedRejectReviews.length > 0 || selectedIds.length > 0) && (
+            <div className="card kd-row" style={{ padding: '10px 14px', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+              <div className="kd-row" style={{ gap: 10 }}>
+                {rejectableInView.length > 0 && (
+                  <label className="kd-row" style={{ gap: 8, cursor: 'pointer', fontSize: '0.86rem', fontWeight: 550 }}>
+                    <input
+                      type="checkbox"
+                      checked={allInViewSelected}
+                      onChange={toggleSelectAllInView}
+                    />
+                    Select all in view ({rejectableInView.length})
+                  </label>
+                )}
+                {selectedIds.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-xs"
+                      disabled={busy}
+                      onClick={() => runBulkReject({ submissionIds: selectedIds })}
+                    >
+                      Bulk Reject Selected ({selectedIds.length})
+                    </button>
+                    <button type="button" className="btn btn-ghost btn-xs" disabled={busy} onClick={() => setSelectedIds([])}>
+                      Clear selection
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {recommendedRejectReviews.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-danger btn-xs"
+                  disabled={busy}
+                  onClick={() => runBulkReject({ rejectAllRecommended: true })}
+                >
+                  Reject All Recommended by Curator ({recommendedRejectReviews.length})
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="kd-stack" style={{ gap: 10 }}>
             {filteredSubmissions.length === 0 ? (
               <div className="card"><p className="muted" style={{ margin: 0 }}>No items in this view.</p></div>
             ) : filteredSubmissions.map((s) => {
               const rev = s.linkedReviewId ? reviewById.get(s.linkedReviewId) : null;
+              const rejectRec = rev?.status === 'pending' && isRejectRecommended(rev);
+              const canRejectCard = !['approved', 'merged', 'rejected'].includes(s.status);
               const stInfo = submissionStatusInfo(s.status);
               const lInfo = layerInfo(s.knowledgeLayer || s.rawPayload?.knowledgeLayer);
               const cInfo = categoryInfo(s.rawPayload?.category);
@@ -534,7 +656,19 @@ export default function InboxPage() {
                 <div key={s.id} className="kd-item-card">
                   <div className="kd-row" style={{ justifyContent: 'space-between' }}>
                     <div className="kd-row" style={{ gap: 6 }}>
-                      <span className={`pill ${stInfo.pillClass}`}>{stInfo.label}</span>
+                      {canRejectCard && (
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${s.submissionNumber}`}
+                          checked={selectedSet.has(s.id)}
+                          onChange={() => toggleSelect(s.id)}
+                        />
+                      )}
+                      {rejectRec ? (
+                        <span className="pill pill-failed">Curator Recommends: Reject</span>
+                      ) : (
+                        <span className={`pill ${stInfo.pillClass}`}>{stInfo.label}</span>
+                      )}
                       {(s.status === 'pending_agent' || s.status === 'agent_triaging') && s.rawPayload?.autoClassify ? (
                         <span className="pill pill-cyan">Curator Classifying</span>
                       ) : (
@@ -559,6 +693,12 @@ export default function InboxPage() {
                     <p className="muted" style={{ margin: 0, fontSize: '0.86rem' }}>{s.rawPayload.abstract}</p>
                   )}
 
+                  {rejectRec && (rev.sanitizedProposal?.rejectionReason || rev.executiveSummary) && (
+                    <div className="alert alert-warning" style={{ padding: '8px 12px', fontSize: '0.84rem' }}>
+                      <strong>Why Curator recommends rejecting:</strong> {rev.sanitizedProposal?.rejectionReason || rev.executiveSummary}
+                    </div>
+                  )}
+
                   {s.rawPayload?.agentRationale && (
                     <div className="muted" style={{ fontSize: '0.82rem', padding: '6px 10px', background: 'var(--surface-2)', borderRadius: 8 }}>
                       <strong>Why {s.rawPayload?.originAgent || 'agent'} shared this:</strong> {s.rawPayload.agentRationale}
@@ -576,7 +716,7 @@ export default function InboxPage() {
                   )}
 
                   <div className="kd-row" style={{ marginTop: 4, flexWrap: 'wrap', gap: 8 }}>
-                    {rev?.status === 'pending' && rev?.recommendedOptionId && (() => {
+                    {rev?.status === 'pending' && (() => {
                       const revProp = rev.sanitizedProposal || {};
                       const curLayer = reviewEdits[rev.id]?.knowledgeLayer
                         || revProp.knowledgeLayer
@@ -586,9 +726,19 @@ export default function InboxPage() {
                         ...prev,
                         [rev.id]: { ...(prev[rev.id] || {}), ...patch },
                       }));
-                      const showLayerSelect = rev.actionType === 'publish_new_source' || rev.actionType === 'publish_pulse_update';
+                      const showLayerSelect = rejectRec || rev.actionType === 'publish_new_source' || rev.actionType === 'publish_pulse_update';
                       return (
                         <>
+                          {rejectRec && (
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              disabled={busy}
+                              onClick={() => quickReject(s, rev)}
+                            >
+                              1-Click Reject (Recommended)
+                            </button>
+                          )}
                           {showLayerSelect && (
                             <select
                               className="select"
@@ -610,17 +760,48 @@ export default function InboxPage() {
                           >
                             {Object.values(CATEGORY_META).map((c) => <option key={c.id} value={c.id}>Cat: {c.shortLabel}</option>)}
                           </select>
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-sm"
-                            disabled={busy}
-                            onClick={() => quickApprove(rev)}
-                          >
-                            1-Click Approve &amp; Publish
-                          </button>
+                          {rejectRec ? (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              disabled={busy}
+                              onClick={() => quickApprove(rev, { decision: curLayer === 'core' ? 'publish_new_source' : 'publish_pulse_update' })}
+                            >
+                              Override: Publish Instead
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                disabled={busy}
+                                onClick={() => quickApprove(rev)}
+                              >
+                                1-Click Approve &amp; Publish
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-soft-danger btn-sm"
+                                disabled={busy}
+                                onClick={() => quickReject(s, rev)}
+                              >
+                                Reject
+                              </button>
+                            </>
+                          )}
                         </>
                       );
                     })()}
+                    {(!rev || rev.status !== 'pending') && canRejectCard && (
+                      <button
+                        type="button"
+                        className="btn btn-soft-danger btn-sm"
+                        disabled={busy}
+                        onClick={() => quickReject(s, rev)}
+                      >
+                        Reject
+                      </button>
+                    )}
                     {s.linkedReviewId && (
                       <Link href={`/reviews/${s.linkedReviewId}`} className="btn btn-secondary btn-sm">
                         Edit &amp; Inspect Diff

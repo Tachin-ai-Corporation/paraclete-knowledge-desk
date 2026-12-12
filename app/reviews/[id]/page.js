@@ -93,9 +93,15 @@ export default function ReviewDetailPage() {
           ...extra,
         }),
       });
+      const chosenOpt = (rev?.options || []).find((o) => o.id === optionId);
+      const effectiveDecision = decision || chosenOpt?.action || '';
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
-      setMsg(decision === 'request_revision' ? 'Sent back to Curator for revision.' : 'Approved and published to Company Knowledge.');
+      setMsg(
+        effectiveDecision === 'request_revision'
+          ? 'Sent back to Curator for revision.'
+          : (effectiveDecision === 'reject' ? 'Rejected submission.' : 'Approved and published to Company Knowledge.'),
+      );
       setNote('');
       await load();
       window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
@@ -182,17 +188,23 @@ export default function ReviewDetailPage() {
           </div>
         )}
         <div className="kd-row">
-          {(rev.options || []).map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              className={`btn btn-sm ${opt.id === rev.recommendedOptionId ? 'btn-primary' : (opt.action === 'reject' ? 'btn-soft-danger' : 'btn-secondary')}`}
-              disabled={busy || rev.status === 'decided'}
-              onClick={() => executeOption(opt.id)}
-            >
-              {opt.label}{opt.id === rev.recommendedOptionId ? ' (Recommended)' : ''}
-            </button>
-          ))}
+          {(rev.options || []).map((opt) => {
+            const isRec = opt.id === rev.recommendedOptionId;
+            const btnClass = isRec
+              ? (opt.action === 'reject' ? 'btn-danger' : 'btn-primary')
+              : (opt.action === 'reject' ? 'btn-soft-danger' : 'btn-secondary');
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                className={`btn btn-sm ${btnClass}`}
+                disabled={busy || rev.status === 'decided'}
+                onClick={() => executeOption(opt.id)}
+              >
+                {opt.label}{isRec ? ' (Recommended)' : ''}
+              </button>
+            );
+          })}
         </div>
         <form
           onSubmit={(e) => {
