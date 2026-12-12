@@ -58,7 +58,7 @@ echo "=== Installing paraclete-knowledge-desk on ${PROJECT} (${REGION}) at ${COM
 # 1. Enable required APIs
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com \
   firestore.googleapis.com iap.googleapis.com iamcredentials.googleapis.com cloudscheduler.googleapis.com \
-  cloudresourcemanager.googleapis.com \
+  cloudresourcemanager.googleapis.com secretmanager.googleapis.com \
   --project "$PROJECT" --quiet
 
 # 2. Named Firestore database (`knowledge-desk`)
@@ -71,7 +71,7 @@ if ! gcloud iam service-accounts describe "$DESK_SA" --project="$PROJECT" >/dev/
   gcloud iam service-accounts create knowledge-desk --display-name="Paraclete Knowledge Desk" --project="$PROJECT" --quiet
 fi
 
-for role in roles/datastore.user roles/logging.logWriter roles/artifactregistry.writer roles/cloudbuild.builds.editor; do
+for role in roles/datastore.user roles/logging.logWriter roles/artifactregistry.writer roles/cloudbuild.builds.editor roles/secretmanager.admin; do
   gcloud projects add-iam-policy-binding "$PROJECT" \
     --member="serviceAccount:${DESK_SA}" --role="$role" --condition=None --quiet >/dev/null
 done

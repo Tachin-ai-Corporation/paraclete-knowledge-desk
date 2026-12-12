@@ -50,6 +50,16 @@ export default function InboxPage() {
   const [feederCategory, setFeederCategory] = useState('customer');
   const [feederLayer, setFeederLayer] = useState('pulse');
 
+  const [vanta, setVanta] = useState(null);
+  const [showVantaSetup, setShowVantaSetup] = useState(false);
+  const [showVantaAdvanced, setShowVantaAdvanced] = useState(false);
+  const [vantaClientId, setVantaClientId] = useState('');
+  const [vantaClientSecret, setVantaClientSecret] = useState('');
+  const [vantaRegion, setVantaRegion] = useState('commercial');
+  const [vantaAutoPublish, setVantaAutoPublish] = useState(true);
+  const [vantaStreams, setVantaStreams] = useState({ policies: true, frameworks: true, vendors: true, documents: true, pulse: true });
+  const [vantaBusy, setVantaBusy] = useState(false);
+
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [connectingId, setConnectingId] = useState('');
@@ -74,13 +84,14 @@ export default function InboxPage() {
   };
 
   const load = useCallback(async () => {
-    const [sRes, rRes, fRes, dRes, eRes, cRes] = await Promise.all([
+    const [sRes, rRes, fRes, dRes, eRes, cRes, vRes] = await Promise.all([
       fetch('/api/v1/submissions?limit=80'),
       fetch('/api/v1/reviews?limit=80'),
       fetch('/api/v1/feeders'),
       fetch('/api/v1/feeders/discover'),
       fetch('/api/v1/engagements?limit=30'),
       fetch('/api/v1/categories'),
+      fetch('/api/v1/connectors/vanta'),
     ]);
     if (sRes.ok) setSubmissions((await sRes.json()).submissions || []);
     if (rRes.ok) setReviews((await rRes.json()).reviews || []);
@@ -88,6 +99,7 @@ export default function InboxPage() {
     if (dRes.ok) setDiscoveredAgents((await dRes.json()).agents || []);
     if (eRes.ok) setEngagements((await eRes.json()).engagements || []);
     if (cRes.ok) setCategories((await cRes.json()).categories || []);
+    if (vRes.ok) setVanta(await vRes.json());
   }, []);
 
   useEffect(() => {
@@ -486,6 +498,104 @@ export default function InboxPage() {
     }
   }
 
+  async function connectVantaConnector(e) {
+    e.preventDefault();
+    setVantaBusy(true);
+    setMsg('');
+    setErr('');
+    try {
+      const res = await fetch('/api/v1/connectors/vanta', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientId: vantaClientId,
+          clientSecret: vantaClientSecret,
+          region: vantaRegion,
+          autoPublish: vantaAutoPublish,
+          streams: vantaStreams,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      setVantaClientSecret('');
+      setShowVantaSetup(false);
+      const s = json.sync || {};
+      if (s.error) {
+        setMsg(`Vanta connected, but initial sync reported: ${s.error}`);
+      } else {
+        setMsg(`Connected Vanta — synced ${s.published ?? 0} new, ${s.updated ?? 0} updated, ${s.unchanged ?? 0} unchanged.`);
+      }
+      await load();
+    } catch (e2) {
+      setErr(e2.message);
+    } finally {
+      setVantaBusy(false);
+    }
+  }
+
+  async function syncVantaNow() {
+    setVantaBusy(true);
+    setMsg('');
+    setErr('');
+    try {
+      const res = await fetch('/api/v1/connectors/vanta/sync', { method: 'POST' });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      if (json.skipped) {
+        setMsg(`Vanta sync skipped (${json.reason}).`);
+      } else {
+        setMsg(`Vanta synced: ${json.published ?? 0} published, ${json.updated ?? 0} updated, ${json.staged ?? 0} staged, ${json.unchanged ?? 0} unchanged.`);
+      }
+      await load();
+    } catch (e2) {
+      setErr(e2.message);
+    } finally {
+      setVantaBusy(false);
+    }
+  }
+
+  async function toggleVantaSetting(patch) {
+    setVantaBusy(true);
+    setMsg('');
+    setErr('');
+    try {
+      const res = await fetch('/api/v1/connectors/vanta', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      setMsg('Updated Vanta Connector settings.');
+      await load();
+    } catch (e2) {
+      setErr(e2.message);
+    } finally {
+      setVantaBusy(false);
+    }
+  }
+
+  async function disconnectVantaConnector() {
+    setVantaBusy(true);
+    setMsg('');
+    setErr('');
+    try {
+      const res = await fetch('/api/v1/connectors/vanta', { method: 'DELETE' });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      setVantaClientId('');
+      setVantaClientSecret('');
+      setMsg('Disconnected Vanta Connector and deleted Secret Manager credential.');
+      await load();
+    } catch (e2) {
+      setErr(e2.message);
+    } finally {
+      setVantaBusy(false);
+    }
+  }
+
+  const agentFeeders = feeders.filter((f) => f.kind !== 'vanta_connector');
+  const activeFeederCount = agentFeeders.length + (vanta?.connected ? 1 : 0);
   const pendingReviewCount = submissions.filter((s) => s.status === 'needs_curator_review').length;
   const unconnectedCount = discoveredAgents.filter((a) => !a.connected).length;
   const reviewById = new Map(reviews.map((r) => [r.id, r]));
@@ -528,7 +638,7 @@ export default function InboxPage() {
               Reviews &amp; Intake ({pendingReviewCount})
             </button>
             <button type="button" className={`kd-seg-btn ${section === 'feeders' ? 'active' : ''}`} onClick={() => switchSection('feeders')}>
-              Feeders &amp; Sync ({feeders.length} active)
+              Feeders &amp; Sync ({activeFeederCount} active)
             </button>
           </div>
           <button type="button" className="btn btn-secondary btn-sm" disabled={syncing} onClick={() => syncAll()}>
@@ -825,6 +935,175 @@ export default function InboxPage() {
       {/* PANE 2: FEEDERS & SYNC */}
       {section === 'feeders' && (
         <div className="kd-stack" style={{ gap: 16 }}>
+          {/* External Connectors — Vanta */}
+          <section className="card kd-stack" style={{ gap: 12 }}>
+            <div className="kd-row" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+              <div>
+                <div className="kd-row" style={{ gap: 8 }}>
+                  <h2 style={{ fontSize: '1.08rem', margin: 0 }}>Vanta Connector (Read-Only Trusted Canon)</h2>
+                  {vanta?.connected ? (
+                    <span className="pill pill-running">Connected ✓</span>
+                  ) : (
+                    <span className="pill pill-subtle">Not Connected</span>
+                  )}
+                </div>
+                <p className="muted" style={{ margin: '3px 0 0', fontSize: '0.85rem' }}>
+                  Continuously sync Vanta policies, compliance frameworks &amp; controls, subprocessor/vendor inventory, evidence links, and failing test/vulnerability pulse straight into Company Knowledge.
+                </p>
+              </div>
+              <div className="kd-row" style={{ gap: 8 }}>
+                {vanta?.connected ? (
+                  <>
+                    <button type="button" className="btn btn-primary btn-sm" disabled={vantaBusy} onClick={syncVantaNow}>
+                      {vantaBusy ? 'Syncing Vanta…' : 'Sync Vanta Now'}
+                    </button>
+                    <button type="button" className="btn btn-ghost btn-sm" disabled={vantaBusy} onClick={disconnectVantaConnector}>
+                      Disconnect
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowVantaSetup((v) => !v)}>
+                    {showVantaSetup ? 'Cancel' : 'Connect Vanta'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {!vanta?.connected && showVantaSetup && (
+              <form onSubmit={connectVantaConnector} className="kd-item-card" style={{ gap: 12, background: 'var(--surface-2)' }}>
+                <div style={{ fontSize: '0.84rem', lineHeight: 1.5 }}>
+                  <strong>2-Minute Setup:</strong> Open{' '}
+                  <a href="https://app.vanta.com/settings/developer-console" target="_blank" rel="noreferrer" style={{ textDecoration: 'underline' }}>
+                    Vanta → Settings → Developer Console
+                  </a>
+                  , create a dedicated read-only app (<em>Manage Vanta · Read-only</em>), and paste its Client ID &amp; Secret below. Credentials are saved encrypted in GCP Secret Manager.
+                </div>
+
+                <div className="kd-row" style={{ gap: 10 }}>
+                  <input
+                    className="input"
+                    style={{ flex: 1, minWidth: 220 }}
+                    value={vantaClientId}
+                    onChange={(e) => setVantaClientId(e.target.value)}
+                    placeholder="Client ID (vci_...)"
+                    required
+                  />
+                  <input
+                    className="input"
+                    style={{ flex: 1, minWidth: 220 }}
+                    type="password"
+                    value={vantaClientSecret}
+                    onChange={(e) => setVantaClientSecret(e.target.value)}
+                    placeholder="Client Secret (vcs_...)"
+                    required
+                  />
+                </div>
+
+                <div className="kd-row" style={{ gap: 12, flexWrap: 'wrap' }}>
+                  {[
+                    ['policies', 'Policies (Core)'],
+                    ['frameworks', 'Frameworks & Controls (Core)'],
+                    ['vendors', 'Vendors & Subprocessors (Privacy)'],
+                    ['documents', 'Evidence Catalog (Core)'],
+                    ['pulse', 'Failing Tests & Vulns (Pulse)'],
+                  ].map(([key, label]) => (
+                    <label key={key} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.84rem', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={vantaStreams[key] !== false}
+                        onChange={(e) => setVantaStreams((prev) => ({ ...prev, [key]: e.target.checked }))}
+                      />
+                      <span>{label}</span>
+                    </label>
+                  ))}
+                </div>
+
+                <div className="kd-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                  <div className="kd-row" style={{ gap: 14, flexWrap: 'wrap' }}>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.84rem', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={vantaAutoPublish}
+                        onChange={(e) => setVantaAutoPublish(e.target.checked)}
+                      />
+                      <span><strong>Auto-publish as Trusted Canon</strong> (recommended; wakes Bob on changes)</span>
+                    </label>
+                    <button type="button" className="btn btn-ghost btn-xs" onClick={() => setShowVantaAdvanced((v) => !v)}>
+                      {showVantaAdvanced ? 'Hide Advanced' : 'Advanced'}
+                    </button>
+                  </div>
+
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={vantaBusy}>
+                    {vantaBusy ? 'Verifying & Syncing…' : 'Test & Connect'}
+                  </button>
+                </div>
+
+                {showVantaAdvanced && (
+                  <div className="kd-row" style={{ gap: 10 }}>
+                    <label style={{ fontSize: '0.82rem' }}>Vanta Environment:</label>
+                    <select className="select" value={vantaRegion} onChange={(e) => setVantaRegion(e.target.value)}>
+                      <option value="commercial">Commercial (api.vanta.com)</option>
+                      <option value="gov">Vanta Gov (api.vanta-gov.com)</option>
+                    </select>
+                  </div>
+                )}
+              </form>
+            )}
+
+            {vanta?.connected && (
+              <div className="kd-item-card" style={{ gap: 10 }}>
+                <div className="kd-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                  <div style={{ fontSize: '0.85rem' }}>
+                    Client <code>{vanta.clientIdHint}</code> ({vanta.region === 'gov' ? 'api.vanta-gov.com' : 'api.vanta.com'}) ·{' '}
+                    Last synced: <strong>{vanta.lastSyncAt ? formatRelativeTime(vanta.lastSyncAt) : 'never'}</strong>
+                    {vanta.lastSummary && (
+                      <> · Last run: {vanta.lastSummary.published ?? 0} published, {vanta.lastSummary.updated ?? 0} updated, {vanta.lastSummary.unchanged ?? 0} unchanged</>
+                    )}
+                    {vanta.lastError && <span style={{ color: 'var(--danger)' }}> · Error: {vanta.lastError}</span>}
+                  </div>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.82rem', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={vanta.autoPublish !== false}
+                      disabled={vantaBusy}
+                      onChange={(e) => toggleVantaSetting({ autoPublish: e.target.checked })}
+                    />
+                    <span>Trusted Canon Auto-Publish</span>
+                  </label>
+                </div>
+
+                <div className="kd-row" style={{ gap: 10, flexWrap: 'wrap' }}>
+                  {[
+                    ['policies', 'Policies'],
+                    ['frameworks', 'Frameworks & Controls'],
+                    ['vendors', 'Vendors'],
+                    ['documents', 'Evidence Docs'],
+                    ['pulse', 'Live Pulse'],
+                  ].map(([key, label]) => {
+                    const st = vanta.streamStatus?.[key];
+                    const enabled = vanta.streams?.[key] !== false;
+                    return (
+                      <label key={key} className="pill pill-subtle" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={enabled}
+                          disabled={vantaBusy}
+                          onChange={(e) => toggleVantaSetting({ streams: { [key]: e.target.checked } })}
+                        />
+                        <span>{label}</span>
+                        {st?.unavailable ? (
+                          <span style={{ color: 'var(--warn)', fontSize: '0.75rem' }}>(Not on plan)</span>
+                        ) : (st?.count !== undefined && (
+                          <span style={{ opacity: 0.75, fontSize: '0.75rem' }}>({st.count})</span>
+                        ))}
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </section>
+
           {/* Auto-Discovered Paraclete Agents */}
           <section className="card kd-stack" style={{ gap: 12 }}>
             <div className="kd-row" style={{ justifyContent: 'space-between' }}>
@@ -838,7 +1117,7 @@ export default function InboxPage() {
                 <button type="button" className="btn btn-secondary btn-sm" disabled={scanning} onClick={scanOrganization}>
                   {scanning ? 'Scanning Org…' : 'Scan Organization'}
                 </button>
-                {feeders.some((f) => f.kind !== 'curator_mailbox' && f.enabled !== false) && (
+                {agentFeeders.some((f) => f.kind !== 'curator_mailbox' && f.enabled !== false) && (
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"
@@ -971,7 +1250,7 @@ export default function InboxPage() {
           {/* Active Connected Feeders */}
           <section className="card kd-stack" style={{ gap: 12 }}>
             <div className="kd-row" style={{ justifyContent: 'space-between' }}>
-              <h2 style={{ fontSize: '1.08rem' }}>Active Connected Feeders ({feeders.length})</h2>
+              <h2 style={{ fontSize: '1.08rem' }}>Active Connected Feeders ({agentFeeders.length})</h2>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowCustomFeeder((v) => !v)}>
                 {showCustomFeeder ? 'Close Custom Form' : '+ Connect Custom Mailbox Feeder'}
               </button>
@@ -1008,9 +1287,9 @@ export default function InboxPage() {
               </form>
             )}
 
-            {feeders.length === 0 ? (
+            {agentFeeders.length === 0 ? (
               <p className="muted" style={{ margin: 0 }}>No feeders configured yet.</p>
-            ) : feeders.map((f) => {
+            ) : agentFeeders.map((f) => {
               const cInfo = categoryInfo(f.defaultCategory);
               const cadenceValue = f.autoEngage === false ? 'manual' : String(f.engageIntervalHours || 24);
               return (
@@ -1079,7 +1358,7 @@ export default function InboxPage() {
                   Proactive check-ins sent to connected Paraclete agents and the updates or docs they served back for review.
                 </p>
               </div>
-              {feeders.some((f) => f.kind !== 'curator_mailbox' && f.enabled !== false) && (
+              {agentFeeders.some((f) => f.kind !== 'curator_mailbox' && f.enabled !== false) && (
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
