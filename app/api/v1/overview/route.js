@@ -73,11 +73,13 @@ export const GET = apiHandler(async ({ ctx, actor }) => {
       activeFeeders: feeders.filter((f) => f.enabled !== false).length,
       totalFeeders: feeders.length,
       openEngagements: engagements.total || 0,
+      ingestionAnomalies: (submissions.ingestionAnomalies || []).length,
     },
     facets,
     pendingReviews: pendingReviews.slice(0, 8),
     openConflicts: openConflicts.slice(0, 8),
     staleSources: staleSources.slice(0, 8),
+    ingestionAnomalies: (submissions.ingestionAnomalies || []).slice(0, 8),
     recentPulse: pulseItems.slice(0, 6).map(({ chunks: _c, ...meta }) => meta),
     feeders: feeders.slice(0, 8),
   };
