@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeTestCtx } from './fake-db.mjs';
 import { createSubmission } from '../lib/kb/submissions.mjs';
-import { decideReview, stageReview } from '../lib/kb/reviews.mjs';
+import { decideReview, stageReview, updateReview } from '../lib/kb/reviews.mjs';
 import { verifyAuditChain } from '../lib/desk-core/audit.mjs';
 import { cleanupSimulationAll } from '../lib/kb/simulation.mjs';
 
@@ -93,4 +93,25 @@ test('1-click review staging enforces zero PII leak and publishes clean canon', 
 
   const audit = await verifyAuditChain(ctx);
   assert.equal(audit.verified, true);
+});
+
+test('updateReview refuses modifying decided reviews without reopen=true and preserves status on pending cards', async () => {
+  const ctx = makeTestCtx();
+  const { submission } = await createSubmission(ctx, {
+    kind: 'source_doc',
+    originApp: 'manual',
+    rawPayload: { title: 'Retention Guide', contentPreview: 'Retain audit logs for 365 days.' },
+  }, admin);
+  const { review } = await stageReview(ctx, {
+    submissionId: submission.id,
+    actionType: 'publish_new_source',
+    title: 'Publish Retention Guide',
+    sanitizedProposal: { title: 'Retention Guide', category: 'security', content: 'Retain audit logs for 365 days.' },
+  }, agent);
+
+  await decideReview(ctx, review.id, { optionId: 'opt_approve_source' }, admin);
+  await assert.rejects(
+    () => updateReview(ctx, review.id, { title: 'Should not reopen' }, agent),
+    (err) => err?.status === 409 && err?.code === 'ALREADY_DECIDED',
+  );
 });

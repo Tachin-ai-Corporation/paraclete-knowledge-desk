@@ -167,11 +167,29 @@ test('Vanta renderers map policies, frameworks, vendors, documents, and pulse in
   assert.match(fwDoc.content, /96%/);
   assert.match(fwDoc.content, /Access Reviews Quarterly/);
 
+  // Controls fetched from /v1/frameworks/{id}/controls render even without inline frameworks array
+  const fwDirect = renderVantaFrameworkDoc(
+    { id: 'hipaa', displayName: 'HIPAA' },
+    [{ id: 'ctrl_h1', name: 'BAA Coverage', status: { displayName: 'PASSING' }, domain: { name: 'Privacy' } }],
+  );
+  assert.match(fwDirect.content, /BAA Coverage.*PASSING · Privacy/);
+
+  // Title-first policy categorization avoids misfiring on boilerplate compliance words in description
+  assert.equal(
+    categorizeVantaPolicy({
+      name: 'Information Security Policy',
+      description: 'Establishes security rules for contractual and legal compliance obligations.',
+    }),
+    'security',
+  );
+
+  // Nested vendor category object renders cleanly instead of [object Object]
   const vDoc = renderVantaVendorsDoc([
-    { id: 'v1', name: 'Cloudflare', riskLevel: 'HIGH', isSubprocessor: true, ownerEmail: 'infra@example.com' },
+    { id: 'v1', name: 'Cloudflare', riskLevel: 'HIGH', category: { displayName: 'Cloud CDN' }, status: { name: 'MANAGED' }, isSubprocessor: true, ownerEmail: 'infra@example.com' },
   ]);
   assert.equal(vDoc.category, 'privacy');
-  assert.match(vDoc.content, /Cloudflare/);
+  assert.match(vDoc.content, /Cloudflare.*Cloud CDN \| MANAGED/);
+  assert.doesNotMatch(vDoc.content, /\[object Object\]/);
 
   const docsCatalog = renderVantaDocumentsDoc([
     { id: 'd1', title: 'SOC 2 Bridge Letter', status: 'uploaded', url: 'https://app.vanta.com/documents/d1' },
@@ -179,13 +197,20 @@ test('Vanta renderers map policies, frameworks, vendors, documents, and pulse in
   assert.match(docsCatalog.content, /SOC 2 Bridge Letter/);
 
   const pulse = renderVantaPulseDoc({
-    tests: [{ id: 't1', name: 'MFA on GitHub', status: 'NEEDS_ATTENTION', failingEntitiesCount: 1 }],
-    vulnerabilities: [],
-    vulnerabilitiesAvailable: false,
+    tests: [
+      { id: 't1', name: 'MFA on GitHub', status: 'NEEDS_ATTENTION', failingEntitiesCount: 1 },
+      { id: 't2', name: 'Old Deactivated Check', status: 'DEACTIVATED', failingEntitiesCount: 5 },
+    ],
+    vulnerabilities: [
+      { id: 'v_high', name: 'CVE-2026-0002', severity: 'HIGH', packageName: 'openssl' },
+      { id: 'v_crit', name: 'CVE-2026-0001', severity: 'CRITICAL', packageName: 'libcurl' },
+    ],
+    vulnerabilitiesAvailable: true,
   });
   assert.equal(pulse.knowledgeLayer, 'pulse');
   assert.match(pulse.content, /MFA on GitHub/);
-  assert.match(pulse.content, /endpoint unavailable on current Vanta tier/);
+  assert.doesNotMatch(pulse.content, /Old Deactivated Check/);
+  assert.match(pulse.content, /1 Critical, 1 High/);
 });
 
 test('connectVanta, Trusted Canon auto-publish, SHA-256 idempotency, drift wake, lock, and disconnect work end-to-end', async () => {
@@ -219,11 +244,20 @@ test('connectVanta, Trusted Canon auto-publish, SHA-256 idempotency, drift wake,
           ok: true,
           unavailable: false,
           status: 200,
-          items: [{ id: 'pol_keys', name: 'Key Management Policy', status: 'approved', ownerEmail: 'ciso@example.com', content: policyBody }],
+          items: [{ id: 'pol_keys', name: 'Key Management Policy', status: 'approved', ownerEmail: 'ciso@example.com', description: 'Short summary' }],
+        };
+      },
+      async getPolicy(id) {
+        return {
+          ok: true,
+          item: { id, content: policyBody },
         };
       },
       async listFrameworks() {
         return { ok: true, unavailable: false, status: 200, items: [{ id: 'soc2', displayName: 'SOC 2 Type II', completionPercentage: 98 }] };
+      },
+      async listFrameworkControls() {
+        return { ok: true, unavailable: false, status: 200, items: [{ id: 'c1', name: 'KMS Rotation', status: 'completed' }] };
       },
       async listControls() {
         return { ok: true, unavailable: false, status: 200, items: [{ id: 'c1', name: 'KMS Rotation', status: 'completed', frameworks: ['soc2'] }] };
