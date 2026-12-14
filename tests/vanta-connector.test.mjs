@@ -337,3 +337,54 @@ test('connectVanta, Trusted Canon auto-publish, SHA-256 idempotency, drift wake,
   const finalStatus = await getVantaStatus(ctx);
   assert.equal(finalStatus.connected, false);
 });
+
+test('syncVantaConnector updates stale category/title metadata on unchanged sha256 without drift wake', async () => {
+  const desk = makeStore();
+  const def = makeStore();
+  const secrets = makeMemorySecrets();
+  const clock = Date.parse('2026-12-14T16:00:00.000Z');
+  const ctx = {
+    config: { projectId: 'bob-hub' },
+    db: desk.db,
+    defaultDb: def.db,
+    secrets,
+    now: () => clock,
+    fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    createVantaClient: () => ({
+      async probeStreams() {
+        return { ok: true, region: 'commercial', streams: { policies: { available: true, sampleCount: 1 } } };
+      },
+      async listPolicies() {
+        return {
+          ok: true,
+          unavailable: false,
+          status: 200,
+          items: [{ id: 'pol_isp', name: 'Information Security Policy (AUP)', status: 'OK', description: 'Follow acceptable use rules.' }],
+        };
+      },
+      async getPolicy() {
+        return { ok: false, item: null };
+      },
+      async listFrameworks() { return { ok: true, unavailable: false, status: 200, items: [] }; },
+      async listControls() { return { ok: true, unavailable: false, status: 200, items: [] }; },
+      async listVendors() { return { ok: true, unavailable: false, status: 200, items: [] }; },
+      async listDocuments() { return { ok: true, unavailable: false, status: 200, items: [] }; },
+      async listTests() { return { ok: true, unavailable: false, status: 200, items: [] }; },
+      async listVulnerabilities() { return { ok: true, unavailable: false, status: 200, items: [] }; },
+    }),
+  };
+
+  await def.db.write('config/settings', { agent_url: 'http://127.0.0.1:18789', intake_token: 'tok_test' });
+  await connectVanta(ctx, { clientId: 'vci_abc123456789', clientSecret: 'vcs_super_secret_999' }, { email: 'admin@example.com', role: 'admin' });
+
+  // Simulate pre-v0.2.7 stale category while sha256 stays identical
+  const cur = def.docs.get('company_sources/src_vanta_policy_pol_isp');
+  assert.equal(cur.category, 'security');
+  def.docs.set('company_sources/src_vanta_policy_pol_isp', { ...cur, category: 'legal' });
+
+  const res = await syncVantaConnector(ctx, { force: true });
+  assert.equal(res.updated, 1);
+  assert.equal(def.docs.get('company_sources/src_vanta_policy_pol_isp').category, 'security');
+  const wakeDocs = [...def.docs.entries()].filter(([k]) => k.startsWith('intake/i-knowledge-desk-vanta_drift_'));
+  assert.equal(wakeDocs.length, 0);
+});
