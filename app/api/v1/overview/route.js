@@ -13,8 +13,8 @@ export const GET = apiHandler(async ({ ctx, actor }) => {
   const [inst, org, submissions, reviews, conflicts, chases, sources, precedents, feeders, engagements] = await Promise.all([
     ctx.defaultDb.read('agent/instance').catch(() => null),
     ctx.db.read('org_settings/default').catch(() => null),
-    listSubmissions(ctx, { limit: 120 }),
-    listReviews(ctx, { limit: 120 }),
+    listSubmissions(ctx, { status: 'pending_agent,needs_curator_review,quarantine', limit: 200 }),
+    listReviews(ctx, { status: 'pending,revision_requested', limit: 200 }),
     listContradictions(ctx, { limit: 100 }),
     listChases(ctx, { limit: 100 }),
     listCompanySources(ctx),
@@ -59,7 +59,7 @@ export const GET = apiHandler(async ({ ctx, actor }) => {
       readyAt: inst?.ready_at || null,
     },
     counts: {
-      pendingReviews: pendingReviews.length,
+      pendingReviews: reviews.total ?? pendingReviews.length,
       pendingSubmissions: pendingSubmissions.length,
       quarantinedSubmissions: submissions.submissions.filter((s) => s.status === 'quarantine').length,
       openConflicts: openConflicts.length,

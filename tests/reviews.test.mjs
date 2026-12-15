@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeTestCtx } from './fake-db.mjs';
 import { createSubmission } from '../lib/kb/submissions.mjs';
-import { decideReview, stageReview, updateReview } from '../lib/kb/reviews.mjs';
+import { decideReview, listReviews, stageReview, updateReview } from '../lib/kb/reviews.mjs';
 import { verifyAuditChain } from '../lib/desk-core/audit.mjs';
 import { cleanupSimulationAll } from '../lib/kb/simulation.mjs';
 
@@ -114,4 +114,35 @@ test('updateReview refuses modifying decided reviews without reopen=true and pre
     () => updateReview(ctx, review.id, { title: 'Should not reopen' }, agent),
     (err) => err?.status === 409 && err?.code === 'ALREADY_DECIDED',
   );
+});
+
+test('listReviews filtered by pending status surfaces older pending cards beyond 120 newer decided cards', async () => {
+  const ctx = makeTestCtx();
+  await ctx.db.write('kb_reviews/rev_old_pending', {
+    id: 'rev_old_pending',
+    status: 'pending',
+    actionType: 'publish_pulse_update',
+    title: 'Older Pending Card',
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  });
+  for (let i = 0; i < 130; i += 1) {
+    const id = `rev_decided_${String(i).padStart(3, '0')}`;
+    const stamp = `2026-12-10T${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00.000Z`;
+    await ctx.db.write(`kb_reviews/${id}`, {
+      id,
+      status: 'decided',
+      actionType: 'reject_submission',
+      title: `Decided Card ${i}`,
+      createdAt: stamp,
+      updatedAt: stamp,
+    });
+  }
+
+  const unfilteredCapped = await listReviews(ctx, { limit: 120 });
+  assert.equal(unfilteredCapped.reviews.some((r) => r.id === 'rev_old_pending'), false);
+
+  const pendingOnly = await listReviews(ctx, { status: 'pending,revision_requested', limit: 200 });
+  assert.equal(pendingOnly.total, 1);
+  assert.equal(pendingOnly.reviews[0].id, 'rev_old_pending');
 });

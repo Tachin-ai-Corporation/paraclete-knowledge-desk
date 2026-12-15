@@ -7,6 +7,7 @@ import {
   createEngagement,
   listDueEngagementFeeders,
   listEngagements,
+  reconcileAutoEngagements,
   respondToEngagement,
 } from '../lib/kb/engagements.mjs';
 import { cleanupSimulationAll } from '../lib/kb/simulation.mjs';
@@ -156,4 +157,67 @@ test('engagement lifecycle: due detection, spoke wakeup fallback, serving pulse/
   assert.equal(cleaned.deleted.kb_engagements, 1);
   assert.equal(cleaned.deleted.kb_feeders, 1);
   assert.equal(cleaned.deleted.kb_submissions, 2);
+});
+
+test('reconcileAutoEngagements retries queued_for_pull engagements and upgrades them to delivered once spoke push succeeds', async () => {
+  const ctx = makeTestCtx();
+  ctx.getGcpToken = async () => 'fake-gcp-token';
+  await ctx.defaultDb.write('config/workspace_account', { account: 'curator@example.com' });
+  await ctx.db.write('org_settings/default', { agentName: 'Bob', inboxAddress: 'curator@example.com' });
+
+  const admin = { type: 'human', email: 'admin@example.com', role: 'admin' };
+  await upsertFeeder(ctx, {
+    id: 'feeder_agent_spoke-retry-01',
+    kind: 'agent_mailbox',
+    name: 'Darcy',
+    agentName: 'Darcy',
+    agentRole: 'legal-advisor',
+    spokeProjectId: 'spoke-retry-01',
+    mailbox: 'darcy@example.com',
+    defaultCategory: 'legal',
+    autoEngage: true,
+    engageIntervalHours: 24,
+    lastEngagedAt: new Date(ctx.now()).toISOString(),
+  }, admin);
+
+  await ctx.db.write('kb_engagements/eng_retry_01', {
+    id: 'eng_retry_01',
+    feederId: 'feeder_agent_spoke-retry-01',
+    targetProjectId: 'spoke-retry-01',
+    targetAgentName: 'Darcy',
+    targetAgentRole: 'legal-advisor',
+    targetMailbox: 'darcy@example.com',
+    status: 'open',
+    deliveryChannel: 'hub_queue',
+    deliveryStatus: 'queued_for_pull',
+    spokeThreadId: '',
+    prompt: 'Hi Darcy — share legal updates.',
+    createdAt: '2026-12-12T01:34:10.863Z',
+    updatedAt: '2026-12-12T01:34:10.863Z',
+  });
+
+  const writtenMessages = [];
+  ctx.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.includes('/documents/threads/') && init.method === 'PATCH') {
+      return new Response(JSON.stringify({ name: 'threads/t', fields: {} }), { status: 200 });
+    }
+    if (u.includes('/documents/messages/') && init.method === 'PATCH') {
+      writtenMessages.push(u);
+      return new Response(JSON.stringify({ name: 'messages/m', fields: {} }), { status: 200 });
+    }
+    if (u.includes(':runQuery')) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  const res = await reconcileAutoEngagements(ctx, admin);
+  assert.equal(res.retriedDelivered, 1);
+  assert.equal(writtenMessages.length, 1);
+
+  const updated = await ctx.db.read('kb_engagements/eng_retry_01');
+  assert.equal(updated.deliveryChannel, 'spoke_wakeup');
+  assert.equal(updated.deliveryStatus, 'delivered');
+  assert.equal(updated.spokeThreadId, 't-kb-engage-feeder_agent_spoke-retry-01');
 });
