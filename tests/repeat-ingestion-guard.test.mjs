@@ -107,11 +107,14 @@ test('rejected Drive submission is not re-ingested on repeat sync unless content
   assert.equal(first.newFilesQueued, 1);
   await updateSubmission(ctx, first.submissions[0], { status: 'rejected', reason: 'Not reusable' }, adminActor);
 
-  // Same content stays rejected & suppressed
+  // Same content stays rejected & suppressed without adding repeat-loop anomaly ledger attempts
   const second = await reconcileWatchedSources(ctx);
   assert.equal(second.newFilesQueued, 0);
   assert.equal(second.deduplicatedDriveFiles, 1);
   assert.equal((await ctx.db.listCollection('kb_submissions')).length, 1);
+  const ledgerRows = await ctx.db.listCollection('kb_ingest_ledger');
+  assert.equal(ledgerRows.length, 1);
+  assert.equal(ledgerRows[0].suppressedCount, 0);
 });
 
 test('cross-mailbox Google Drive shares with different Message-IDs deduplicate cleanly and trigger generic anomaly detection', async () => {
