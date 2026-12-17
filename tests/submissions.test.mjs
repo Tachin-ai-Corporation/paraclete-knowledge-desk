@@ -59,3 +59,31 @@ test('submissions lifecycle: queues clean submissions, wakes Curator, detects du
   const audit = await verifyAuditChain(ctx);
   assert.equal(audit.verified, true);
 });
+
+test('listSubmissions summary mode bounds scan and strips heavy preview blobs while preserving Inbox fields', async () => {
+  const ctx = makeTestCtx();
+  await createSubmission(ctx, {
+    kind: 'source_doc',
+    originApp: 'drive_watch',
+    rawPayload: {
+      title: 'Heavy Incident Plan',
+      category: 'security',
+      knowledgeLayer: 'core',
+      abstract: 'Concise abstract kept for Inbox cards.',
+      contentPreview: 'HUGE BODY '.repeat(500),
+      previousContent: 'PREV BODY '.repeat(300),
+      attachments: [{ filename: 'plan.docx', format: 'docx' }],
+    },
+  }, spokeActor);
+
+  const summaryRes = await listSubmissions(ctx, { limit: 80, summary: true });
+  assert.equal(summaryRes.submissions.length, 1);
+  assert.equal(summaryRes.ingestionAnomalies.length, 0);
+  const sub = summaryRes.submissions[0];
+  assert.equal(sub.rawPayload.title, 'Heavy Incident Plan');
+  assert.equal(sub.rawPayload.abstract, 'Concise abstract kept for Inbox cards.');
+  assert.equal(sub.rawPayload.contentPreview, undefined);
+  assert.equal(sub.rawPayload.previousContent, undefined);
+  assert.equal(sub.actions, undefined);
+  assert.equal(sub.rawPayload.attachments.length, 1);
+});

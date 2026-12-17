@@ -4,7 +4,7 @@ import { discoverParacleteAgents } from '@/lib/kb/agent-discovery.mjs';
 export const dynamic = 'force-dynamic';
 
 export const GET = apiHandler(async ({ ctx }) => (
-  discoverParacleteAgents(ctx, { refresh: false, probeMailboxes: true })
+  discoverParacleteAgents(ctx, { refresh: false, probeMailboxes: false })
 ), { roles: ['admin', 'curator', 'agent', 'submitter'] });
 
 export const POST = apiHandler(async ({ ctx }) => (

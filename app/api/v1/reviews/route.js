@@ -5,10 +5,12 @@ export const dynamic = 'force-dynamic';
 
 export const GET = apiHandler(async ({ req, ctx }) => {
   const url = new URL(req.url);
+  const summaryParam = url.searchParams.get('summary');
   return listReviews(ctx, {
     status: url.searchParams.get('status') || '',
     actionType: url.searchParams.get('actionType') || '',
     limit: url.searchParams.get('limit') || 50,
+    summary: summaryParam === '1' || summaryParam === 'true',
   });
 }, { roles: ['admin', 'curator', 'agent'] });
 

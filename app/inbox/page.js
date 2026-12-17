@@ -60,6 +60,9 @@ export default function InboxPage() {
   const [vantaStreams, setVantaStreams] = useState({ policies: true, frameworks: true, vendors: true, documents: true, pulse: true });
   const [vantaBusy, setVantaBusy] = useState(false);
 
+  const [loadingQueue, setLoadingQueue] = useState(true);
+  const [loadingFeeders, setLoadingFeeders] = useState(false);
+  const [feedersLoaded, setFeedersLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [connectingId, setConnectingId] = useState('');
@@ -83,24 +86,46 @@ export default function InboxPage() {
     }
   };
 
-  const load = useCallback(async () => {
-    const [sRes, rRes, fRes, dRes, eRes, cRes, vRes] = await Promise.all([
-      fetch('/api/v1/submissions?limit=80'),
-      fetch('/api/v1/reviews?limit=80'),
-      fetch('/api/v1/feeders'),
-      fetch('/api/v1/feeders/discover'),
-      fetch('/api/v1/engagements?limit=30'),
-      fetch('/api/v1/categories'),
-      fetch('/api/v1/connectors/vanta'),
-    ]);
-    if (sRes.ok) setSubmissions((await sRes.json()).submissions || []);
-    if (rRes.ok) setReviews((await rRes.json()).reviews || []);
-    if (fRes.ok) setFeeders((await fRes.json()).feeders || []);
-    if (dRes.ok) setDiscoveredAgents((await dRes.json()).agents || []);
-    if (eRes.ok) setEngagements((await eRes.json()).engagements || []);
-    if (cRes.ok) setCategories((await cRes.json()).categories || []);
-    if (vRes.ok) setVanta(await vRes.json());
+  const loadQueue = useCallback(async () => {
+    try {
+      const [sRes, rRes] = await Promise.all([
+        fetch('/api/v1/submissions?limit=80&summary=1'),
+        fetch('/api/v1/reviews?limit=80&summary=1'),
+      ]);
+      if (sRes.ok) setSubmissions((await sRes.json()).submissions || []);
+      if (rRes.ok) setReviews((await rRes.json()).reviews || []);
+    } finally {
+      setLoadingQueue(false);
+    }
   }, []);
+
+  const loadFeeders = useCallback(async () => {
+    setLoadingFeeders(true);
+    try {
+      const [fRes, dRes, eRes, cRes, vRes] = await Promise.all([
+        fetch('/api/v1/feeders'),
+        fetch('/api/v1/feeders/discover'),
+        fetch('/api/v1/engagements?limit=30'),
+        fetch('/api/v1/categories'),
+        fetch('/api/v1/connectors/vanta'),
+      ]);
+      if (fRes.ok) setFeeders((await fRes.json()).feeders || []);
+      if (dRes.ok) setDiscoveredAgents((await dRes.json()).agents || []);
+      if (eRes.ok) setEngagements((await eRes.json()).engagements || []);
+      if (cRes.ok) setCategories((await cRes.json()).categories || []);
+      if (vRes.ok) setVanta(await vRes.json());
+      setFeedersLoaded(true);
+    } finally {
+      setLoadingFeeders(false);
+    }
+  }, []);
+
+  const load = useCallback(async ({ includeFeeders = false } = {}) => {
+    await loadQueue();
+    if (includeFeeders || section === 'feeders' || feedersLoaded) {
+      await loadFeeders();
+    }
+  }, [loadQueue, loadFeeders, section, feedersLoaded]);
 
   useEffect(() => {
     setViewContext?.({
@@ -110,11 +135,20 @@ export default function InboxPage() {
   }, [setViewContext, section]);
 
   useEffect(() => {
-    load();
-    const onRefresh = () => load();
+    loadQueue();
+    const onRefresh = (ev) => {
+      if (ev?.detail?.source === 'inbox') return;
+      loadQueue();
+    };
     window.addEventListener('knowledge-desk:refresh', onRefresh);
     return () => window.removeEventListener('knowledge-desk:refresh', onRefresh);
-  }, [load]);
+  }, [loadQueue]);
+
+  useEffect(() => {
+    if (section === 'feeders' && !feedersLoaded) {
+      loadFeeders();
+    }
+  }, [section, feedersLoaded, loadFeeders]);
 
   async function submitItem(e) {
     e.preventDefault();
@@ -188,7 +222,7 @@ export default function InboxPage() {
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
       setMsg(bodyPayload.decision === 'reject' ? `Rejected "${rev.title}".` : `Approved & published "${rev.title}".`);
       await load();
-      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh', { detail: { source: 'inbox' } }));
     } catch (e) {
       setErr(e.message);
     } finally {
@@ -221,7 +255,7 @@ export default function InboxPage() {
       setSelectedIds((prev) => prev.filter((id) => id !== s.id));
       setMsg(`Rejected "${s.rawPayload?.title || s.submissionNumber}".`);
       await load();
-      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh', { detail: { source: 'inbox' } }));
     } catch (e) {
       setErr(e.message);
     } finally {
@@ -248,7 +282,7 @@ export default function InboxPage() {
       setSelectedIds([]);
       setMsg(`Rejected ${json.totalRejected ?? 0} item(s).`);
       await load();
-      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh', { detail: { source: 'inbox' } }));
     } catch (e) {
       setErr(e.message);
     } finally {
@@ -295,7 +329,7 @@ export default function InboxPage() {
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
       setMsg(`Connected "${agent.agentName}" as a live knowledge feeder.`);
       await load();
-      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh', { detail: { source: 'inbox' } }));
     } catch (e) {
       setErr(e.message);
     } finally {
@@ -317,7 +351,7 @@ export default function InboxPage() {
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
       setMsg(`Connected ${json.connectedCount ?? 0} discovered Paraclete agent feeder(s).`);
       await load();
-      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh', { detail: { source: 'inbox' } }));
     } catch (e) {
       setErr(e.message);
     } finally {
@@ -352,7 +386,7 @@ export default function InboxPage() {
       setShowCustomFeeder(false);
       setMsg(`Connected custom mailbox feeder "${json.feeder?.name}" (${json.feeder?.mailbox}).`);
       await load();
-      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh', { detail: { source: 'inbox' } }));
     } catch (e) {
       setErr(e.message);
     } finally {
@@ -375,7 +409,7 @@ export default function InboxPage() {
       const count = feederId ? json.ingestedCount : json.inboxEmailsQueued;
       setMsg(`Sync complete: ${count ?? 0} email(s) with attachments ingested and ${json.newFilesQueued ?? 0} Drive file(s) queued.`);
       await load();
-      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh', { detail: { source: 'inbox' } }));
     } catch (e) {
       setErr(e.message);
     } finally {
@@ -388,7 +422,7 @@ export default function InboxPage() {
     try {
       await fetch(`/api/v1/feeders/${encodeURIComponent(id)}`, { method: 'DELETE' });
       await load();
-      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh', { detail: { source: 'inbox' } }));
     } finally {
       setBusy(false);
     }
@@ -408,7 +442,7 @@ export default function InboxPage() {
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
       setMsg(`Sent ${json.count ?? 0} knowledge check-in(s) to connected agent(s).`);
       await load();
-      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh'));
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh', { detail: { source: 'inbox' } }));
     } catch (e) {
       setErr(e.message);
     } finally {
@@ -638,7 +672,7 @@ export default function InboxPage() {
               Reviews &amp; Intake ({pendingReviewCount})
             </button>
             <button type="button" className={`kd-seg-btn ${section === 'feeders' ? 'active' : ''}`} onClick={() => switchSection('feeders')}>
-              Feeders &amp; Sync ({activeFeederCount} active)
+              {feedersLoaded ? `Feeders & Sync (${activeFeederCount} active)` : (loadingFeeders ? 'Feeders & Sync…' : 'Feeders & Sync')}
             </button>
           </div>
           <button type="button" className="btn btn-secondary btn-sm" disabled={syncing} onClick={() => syncAll()}>
@@ -753,7 +787,7 @@ export default function InboxPage() {
 
           <div className="kd-stack" style={{ gap: 10 }}>
             {filteredSubmissions.length === 0 ? (
-              <div className="card"><p className="muted" style={{ margin: 0 }}>No items in this view.</p></div>
+              <div className="card"><p className="muted" style={{ margin: 0 }}>{loadingQueue ? 'Loading inbox…' : 'No items in this view.'}</p></div>
             ) : filteredSubmissions.map((s) => {
               const rev = s.linkedReviewId ? reviewById.get(s.linkedReviewId) : null;
               const rejectRec = rev?.status === 'pending' && isRejectRecommended(rev);

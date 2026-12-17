@@ -146,3 +146,39 @@ test('listReviews filtered by pending status surfaces older pending cards beyond
   assert.equal(pendingOnly.total, 1);
   assert.equal(pendingOnly.reviews[0].id, 'rev_old_pending');
 });
+
+test('listReviews summary mode strips sanitizedProposal body blobs while keeping card metadata and options', async () => {
+  const ctx = makeTestCtx();
+  await ctx.db.write('kb_reviews/rev_heavy', {
+    id: 'rev_heavy',
+    submissionId: 'sub_1',
+    status: 'pending',
+    actionType: 'publish_new_source',
+    recommendedOptionId: 'opt_approve_source',
+    options: [{ id: 'opt_approve_source', label: 'Approve', action: 'publish_new_source' }],
+    title: 'Access Control Policy',
+    executiveSummary: 'CISO-approved policy v3.0.',
+    sanitizedProposal: {
+      title: 'Access Control Policy',
+      category: 'security',
+      knowledgeLayer: 'core',
+      driveId: 'drv_acp',
+      content: 'FULL 20KB BODY '.repeat(400),
+      approvedAnswer: 'Long precedent answer',
+    },
+    supportingQuotes: ['Quote 1'],
+    createdAt: '2026-12-16T00:00:00.000Z',
+    updatedAt: '2026-12-16T00:00:00.000Z',
+  });
+
+  const res = await listReviews(ctx, { limit: 80, summary: true });
+  assert.equal(res.reviews.length, 1);
+  const rev = res.reviews[0];
+  assert.equal(rev.title, 'Access Control Policy');
+  assert.equal(rev.recommendedOptionId, 'opt_approve_source');
+  assert.equal(rev.sanitizedProposal.category, 'security');
+  assert.equal(rev.sanitizedProposal.driveId, 'drv_acp');
+  assert.equal(rev.sanitizedProposal.content, undefined);
+  assert.equal(rev.sanitizedProposal.approvedAnswer, undefined);
+  assert.equal(rev.supportingQuotes, undefined);
+});

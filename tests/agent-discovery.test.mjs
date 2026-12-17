@@ -110,6 +110,19 @@ test('discoverParacleteAgents discovers sibling agents, excludes host project, v
   assert.ok(orgAfter.allowedSpokeProjects.includes('spoke-exec-003'));
   const spokeSa = await ctx.db.read(`spoke_principals/${`paraclete-agent@${'spoke-support-002'}.iam.gserviceaccount.com`}`);
   assert.equal(spokeSa.active, true);
+
+  // Warm cache-only discovery makes zero remote fetch calls when refresh=false
+  ctx.fetch = async (url) => {
+    throw new Error(`Unexpected network fetch on warm cache: ${url}`);
+  };
+  ctx.workspace = {
+    getGmailProfile: async (m) => {
+      throw new Error(`Unexpected Gmail probe on warm cache: ${m}`);
+    },
+  };
+  const warmCached = await discoverParacleteAgents(ctx, { refresh: false, probeMailboxes: false });
+  assert.equal(warmCached.availableCount, 2);
+  assert.equal(warmCached.connectedCount, 2);
 });
 
 test('chunkDocumentText indexes long executed contracts beyond 24 sections up to 64 chunks', async () => {
