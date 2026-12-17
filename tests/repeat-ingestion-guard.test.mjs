@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeTestCtx } from './fake-db.mjs';
-import { upsertCompanySource } from '../lib/desk-core/company-knowledge.mjs';
+import { sha256, upsertCompanySource } from '../lib/desk-core/company-knowledge.mjs';
 import { upsertFeeder } from '../lib/kb/feeders.mjs';
 import { syncAllInboxFeeders } from '../lib/kb/inbox-sync.mjs';
 import { reconcileWatchedSources } from '../lib/kb/sync.mjs';
@@ -194,4 +194,59 @@ test('engagements exclude vanta_connector and list known Company Knowledge title
     knownTitles: ['Laptop Inventory (sheet_1)'],
   });
   assert.match(prompt, /Already in Company Knowledge.*Laptop Inventory/);
+});
+
+test('pre-v0.2.7 closed Drive submission with empty driveContentSha256 is skipped silently without anomaly increment or wake', async () => {
+  const ctx = makeTestCtx();
+  await ctx.defaultDb.write('config/workspace_account', { account: 'curator@example.com' });
+  await ctx.defaultDb.write('config/settings', { agent_url: 'http://127.0.0.1:18789', intake_token: 'tok' });
+  await upsertCompanySource(ctx, {
+    id: 'src_folder_it',
+    kind: 'drive_folder',
+    title: 'IT Assets',
+    driveId: 'fld_it',
+    category: 'operations',
+  });
+
+  const csvBody = 'Type,Serial Number,User\nThinkpad,SN-001,user@example.com';
+  const legacyScreenHash = sha256(['Laptop Inventory', csvBody].join('\n'));
+  await ctx.db.write('kb_submissions/sub_legacy_rejected', {
+    id: 'sub_legacy_rejected',
+    submissionNumber: 'KB-SUB-900',
+    kind: 'source_doc',
+    originApp: 'drive_watch',
+    status: 'rejected',
+    contentSha256: legacyScreenHash,
+    rawPayload: {
+      title: 'Laptop Inventory',
+      driveId: 'sheet_legacy',
+      driveModifiedTime: '2026-12-01T00:00:00Z',
+      driveContentSha256: '',
+    },
+    createdAt: '2026-12-10T00:00:00Z',
+    updatedAt: '2026-12-10T01:00:00Z',
+  });
+
+  let wakeCalls = 0;
+  ctx.fetch = async () => {
+    wakeCalls += 1;
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+
+  ctx.workspace = {
+    listDriveFolder: async () => [{
+      id: 'sheet_legacy',
+      name: 'Laptop Inventory',
+      mimeType: 'application/vnd.google-apps.spreadsheet',
+      modifiedTime: '2026-12-14T12:00:00Z',
+    }],
+    getDriveFileMeta: async () => ({}),
+    exportDriveFileText: async () => ({ kind: 'drive_sheet', text: csvBody, qaRows: [] }),
+  };
+
+  const res = await reconcileWatchedSources(ctx);
+  assert.equal(res.deduplicatedDriveFiles, 1);
+  assert.equal(res.newFilesQueued, 0);
+  assert.equal(wakeCalls, 0);
+  assert.equal((await ctx.db.listCollection('kb_ingest_ledger')).length, 0);
 });
