@@ -236,6 +236,19 @@ export default function ReviewDetailPage() {
               {lInfo.longLabel} · {cInfo.label} {proposal.topic ? `· ${proposal.topic}` : ''}
             </div>
             {proposal.abstract && <p style={{ margin: '8px 0 0' }}><strong>Abstract:</strong> {proposal.abstract}</p>}
+            {proposal.canonical && (
+              <div style={{ marginTop: 8 }}>
+                <div><strong>Canonical Term:</strong> {proposal.canonical}</div>
+                {Array.isArray(proposal.aliases) && proposal.aliases.length > 0 && (
+                  <div className="muted" style={{ fontSize: '0.84rem', marginTop: 4 }}>
+                    <strong>Aliases:</strong> {proposal.aliases.join(', ')}
+                  </div>
+                )}
+                {proposal.definition && (
+                  <p style={{ margin: '6px 0 0', fontSize: '0.88rem' }}>{proposal.definition}</p>
+                )}
+              </div>
+            )}
             {proposal.keyFacts?.length > 0 && (
               <ul className="kd-fact-list" style={{ marginTop: 8 }}>
                 {proposal.keyFacts.map((f, i) => <li key={i}>{f}</li>)}
@@ -264,6 +277,25 @@ export default function ReviewDetailPage() {
               </div>
             ))}
           </section>
+
+          {rev.normalizationsApplied && ((rev.normalizationsApplied.totalReplacements || 0) > 0 || (rev.normalizationsApplied.totalFlags || 0) > 0) && (
+            <section className="card">
+              <h3 style={{ fontSize: '1rem', marginBottom: 8 }}>
+                Concept Normalization ({rev.normalizationsApplied.totalReplacements || 0} cleaned, {rev.normalizationsApplied.totalFlags || 0} flagged)
+              </h3>
+              {(rev.normalizationsApplied.replacements || []).map((r, i) => (
+                <div key={`rep_${i}`} className="redline-diff" style={{ marginTop: 6 }}>
+                  <div className="redline-box redline-current"><span className="redline-label">Raw Alias (×{r.count})</span>{r.from}</div>
+                  <div className="redline-box redline-proposed"><span className="redline-label">Canonical</span>{r.to}</div>
+                </div>
+              ))}
+              {(rev.normalizationsApplied.flags || []).map((f, i) => (
+                <div key={`flg_${i}`} className="muted" style={{ fontSize: '0.84rem', marginTop: 6 }}>
+                  Flagged ({f.reason}): <code>{f.from}</code> → canonical <code>{f.canonical}</code> (×{f.count})
+                </div>
+              ))}
+            </section>
+          )}
 
           <section className="card">
             <h3 style={{ fontSize: '1rem', marginBottom: 8 }}>Quote Verification</h3>

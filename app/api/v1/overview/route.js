@@ -1,5 +1,5 @@
 import { apiHandler } from '@/lib/kb/route.mjs';
-import { computeKnowledgeFacets, listCompanyPrecedents, listCompanySources } from '@/lib/desk-core/company-knowledge.mjs';
+import { computeKnowledgeFacets, listCompanyConcepts, listCompanyPrecedents, listCompanySources } from '@/lib/desk-core/company-knowledge.mjs';
 import { listSubmissions } from '@/lib/kb/submissions.mjs';
 import { listReviews } from '@/lib/kb/reviews.mjs';
 import { listContradictions } from '@/lib/kb/contradictions.mjs';
@@ -10,7 +10,7 @@ import { listEngagements } from '@/lib/kb/engagements.mjs';
 export const dynamic = 'force-dynamic';
 
 export const GET = apiHandler(async ({ ctx, actor }) => {
-  const [inst, org, submissions, reviews, conflicts, chases, sources, precedents, feeders, engagements] = await Promise.all([
+  const [inst, org, submissions, reviews, conflicts, chases, sources, precedents, concepts, feeders, engagements] = await Promise.all([
     ctx.defaultDb.read('agent/instance').catch(() => null),
     ctx.db.read('org_settings/default').catch(() => null),
     listSubmissions(ctx, { status: 'pending_agent,needs_curator_review,quarantine', limit: 200 }),
@@ -19,6 +19,7 @@ export const GET = apiHandler(async ({ ctx, actor }) => {
     listChases(ctx, { limit: 100 }),
     listCompanySources(ctx),
     listCompanyPrecedents(ctx),
+    listCompanyConcepts(ctx).catch(() => []),
     listFeeders(ctx),
     listEngagements(ctx, { status: 'open', limit: 100 }),
   ]);
@@ -70,6 +71,7 @@ export const GET = apiHandler(async ({ ctx, actor }) => {
       pulseUpdates: pulseItems.length,
       recentPulseUpdates: recentPulseCount,
       activePrecedents: precedents.length,
+      activeConcepts: concepts.length,
       activeFeeders: feeders.filter((f) => f.enabled !== false).length,
       totalFeeders: feeders.length,
       openEngagements: engagements.total || 0,

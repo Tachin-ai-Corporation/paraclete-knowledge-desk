@@ -630,9 +630,13 @@ export default function InboxPage() {
 
   const agentFeeders = feeders.filter((f) => f.kind !== 'vanta_connector');
   const activeFeederCount = agentFeeders.length + (vanta?.connected ? 1 : 0);
-  const pendingReviewCount = submissions.filter((s) => s.status === 'needs_curator_review').length;
-  const unconnectedCount = discoveredAgents.filter((a) => !a.connected).length;
   const reviewById = new Map(reviews.map((r) => [r.id, r]));
+  const submissionIdsInList = new Set(submissions.map((s) => s.id));
+  const standalonePendingReviews = reviews.filter(
+    (r) => (r.status === 'pending' || r.status === 'revision_requested') && (!r.submissionId || !submissionIdsInList.has(r.submissionId)),
+  );
+  const pendingReviewCount = submissions.filter((s) => s.status === 'needs_curator_review').length + standalonePendingReviews.length;
+  const unconnectedCount = discoveredAgents.filter((a) => !a.connected).length;
   const recommendedRejectReviews = reviews.filter((r) => r.status === 'pending' && isRejectRecommended(r));
   const filteredSubmissions = submissions.filter((s) => {
     if (queueFilter === 'needs_review') return s.status === 'needs_curator_review';
@@ -786,7 +790,70 @@ export default function InboxPage() {
           )}
 
           <div className="kd-stack" style={{ gap: 10 }}>
-            {filteredSubmissions.length === 0 ? (
+            {(queueFilter === 'needs_review' || queueFilter === 'all') && standalonePendingReviews.map((rev) => {
+              const revProp = rev.sanitizedProposal || {};
+              const cInfo = categoryInfo(revProp.category);
+              const isConcept = rev.actionType === 'publish_concept';
+              const lInfo = layerInfo(revProp.knowledgeLayer || 'core');
+              const aliasesList = Array.isArray(revProp.aliases) ? revProp.aliases : [];
+              return (
+                <div key={rev.id} className="kd-item-card">
+                  <div className="kd-row" style={{ justifyContent: 'space-between' }}>
+                    <div className="kd-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      <span className="pill pill-busy">Ready for Approval</span>
+                      <span className={`pill ${lInfo.pillClass}`}>{lInfo.label}</span>
+                      <span className={`pill ${cInfo.pillClass}`}>{cInfo.shortLabel}</span>
+                      {isConcept && <span className="pill pill-cyan">Concept Rule</span>}
+                    </div>
+                    <span className="muted" style={{ fontSize: '0.78rem' }}>
+                      {rev.id} · {formatRelativeTime(rev.updatedAt || rev.createdAt)}
+                    </span>
+                  </div>
+                  <div style={{ fontWeight: 650, fontSize: '1.02rem' }}>
+                    {isConcept ? `Concept: ${revProp.canonical || rev.title}` : rev.title}
+                  </div>
+                  {rev.executiveSummary && (
+                    <p className="muted" style={{ margin: 0, fontSize: '0.86rem' }}>{rev.executiveSummary}</p>
+                  )}
+                  {isConcept && aliasesList.length > 0 && (
+                    <div className="kd-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      <span className="muted" style={{ fontSize: '0.8rem' }}>Aliases cleaned:</span>
+                      {aliasesList.map((a, i) => <span key={i} className="pill pill-subtle">{a}</span>)}
+                    </div>
+                  )}
+                  <div className="kd-row" style={{ marginTop: 4, flexWrap: 'wrap', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={busy}
+                      onClick={() => quickApprove(rev)}
+                    >
+                      {isConcept ? '1-Click Approve & Save Concept Rule' : '1-Click Approve & Publish'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-soft-danger btn-sm"
+                      disabled={busy}
+                      onClick={() => quickApprove(rev, { decision: 'reject', comment: 'Rejected from Inbox' })}
+                    >
+                      Reject
+                    </button>
+                    <Link href={`/reviews/${rev.id}`} className="btn btn-secondary btn-sm">
+                      Edit &amp; Inspect Diff
+                    </Link>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => copilot?.openItemChat({ page: 'review', reviewId: rev.id, threadId: rev.copilotThreadId, label: rev.title })}
+                    >
+                      Chat with Curator
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+
+            {filteredSubmissions.length === 0 && !((queueFilter === 'needs_review' || queueFilter === 'all') && standalonePendingReviews.length > 0) ? (
               <div className="card"><p className="muted" style={{ margin: 0 }}>{loadingQueue ? 'Loading inbox…' : 'No items in this view.'}</p></div>
             ) : filteredSubmissions.map((s) => {
               const rev = s.linkedReviewId ? reviewById.get(s.linkedReviewId) : null;
@@ -794,12 +861,14 @@ export default function InboxPage() {
               const canRejectCard = !['approved', 'merged', 'rejected'].includes(s.status);
               const stInfo = submissionStatusInfo(s.status);
               const lInfo = layerInfo(s.knowledgeLayer || s.rawPayload?.knowledgeLayer);
-              const cInfo = categoryInfo(s.rawPayload?.category);
+              const cInfo = categoryInfo(rev?.sanitizedProposal?.category || s.rawPayload?.category);
+              const normInfo = rev?.normalizationsApplied || null;
+              const isConceptRev = rev?.actionType === 'publish_concept';
               const attachments = s.rawPayload?.attachments || [];
               return (
                 <div key={s.id} className="kd-item-card">
                   <div className="kd-row" style={{ justifyContent: 'space-between' }}>
-                    <div className="kd-row" style={{ gap: 6 }}>
+                    <div className="kd-row" style={{ gap: 6, flexWrap: 'wrap' }}>
                       {canRejectCard && (
                         <input
                           type="checkbox"
@@ -821,6 +890,23 @@ export default function InboxPage() {
                           <span className={`pill ${cInfo.pillClass}`}>{cInfo.shortLabel}</span>
                         </>
                       )}
+                      {isConceptRev && <span className="pill pill-cyan">Concept Rule</span>}
+                      {(normInfo?.totalReplacements || 0) > 0 && (
+                        <span
+                          className="pill pill-running"
+                          title={(normInfo.replacements || []).map((r) => `${r.from} → ${r.to} (×${r.count})`).join(', ')}
+                        >
+                          Cleaned {normInfo.totalReplacements}× via Concepts
+                        </span>
+                      )}
+                      {(normInfo?.totalFlags || 0) > 0 && (
+                        <span
+                          className="pill pill-busy"
+                          title={(normInfo.flags || []).map((f) => `${f.from} → ${f.canonical} (${f.reason})`).join(', ')}
+                        >
+                          Flagged {normInfo.totalFlags}×
+                        </span>
+                      )}
                       <span className="pill pill-subtle">{originLabel(s.originApp)}</span>
                       {s.promptInjectionHit && <span className="pill pill-failed">Prompt Injection Blocked</span>}
                     </div>
@@ -830,7 +916,7 @@ export default function InboxPage() {
                   </div>
 
                   <div style={{ fontWeight: 650, fontSize: '1.02rem' }}>
-                    {s.rawPayload?.title || s.rawPayload?.question || s.id}
+                    {rev?.sanitizedProposal?.title || rev?.title || s.rawPayload?.title || s.rawPayload?.question || s.id}
                   </div>
 
                   {s.rawPayload?.abstract && (
