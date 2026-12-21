@@ -28,6 +28,7 @@ export default function InboxPage() {
   const [agentEdits, setAgentEdits] = useState({}); // projectId -> { mailbox, defaultLayer, defaultCategory }
   const [reviewEdits, setReviewEdits] = useState({}); // reviewId -> { knowledgeLayer, category }
   const [selectedIds, setSelectedIds] = useState([]); // selected submission IDs for bulk actions
+  const [selectedReviewIds, setSelectedReviewIds] = useState([]); // selected standalone review IDs for bulk actions
 
   const [queueFilter, setQueueFilter] = useState('needs_review'); // 'needs_review' | 'preparing' | 'all' | 'quarantine' | 'done'
   const [showManual, setShowManual] = useState(false);
@@ -263,7 +264,43 @@ export default function InboxPage() {
     }
   }
 
-  async function runBulkReject({ submissionIds = [], rejectAllRecommended = false } = {}) {
+  async function runBulkApprove({ submissionIds = [], reviewIds = [], approveAllRecommended = false } = {}) {
+    setBusy(true);
+    setMsg('');
+    setErr('');
+    try {
+      const res = await fetch('/api/v1/reviews/bulk-approve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          submissionIds,
+          reviewIds,
+          approveAllRecommended,
+          overridesByReviewId: reviewEdits,
+          comment: approveAllRecommended ? 'Accepted Curator approve recommendations' : 'Bulk approved from Inbox',
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      setSelectedIds([]);
+      setSelectedReviewIds([]);
+      const parts = [`Approved & published ${json.totalApproved ?? 0} item(s)`];
+      if ((json.skippedCount ?? 0) > 0) parts.push(`${json.skippedCount} skipped`);
+      if ((json.failedCount ?? 0) > 0) parts.push(`${json.failedCount} failed`);
+      setMsg(`${parts.join(', ')}.`);
+      if ((json.failedCount ?? 0) > 0) {
+        setErr((json.failed || []).map((f) => `${f.id}: ${f.error}`).join(' · '));
+      }
+      await load();
+      window.dispatchEvent(new CustomEvent('knowledge-desk:refresh', { detail: { source: 'inbox' } }));
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runBulkReject({ submissionIds = [], reviewIds = [], rejectAllRecommended = false } = {}) {
     setBusy(true);
     setMsg('');
     setErr('');
@@ -273,6 +310,7 @@ export default function InboxPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           submissionIds,
+          reviewIds,
           rejectAllRecommended,
           reason: rejectAllRecommended ? 'Accepted Curator reject recommendations' : 'Bulk rejected from Inbox',
         }),
@@ -280,6 +318,7 @@ export default function InboxPage() {
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
       setSelectedIds([]);
+      setSelectedReviewIds([]);
       setMsg(`Rejected ${json.totalRejected ?? 0} item(s).`);
       await load();
       window.dispatchEvent(new CustomEvent('knowledge-desk:refresh', { detail: { source: 'inbox' } }));
@@ -638,6 +677,7 @@ export default function InboxPage() {
   const pendingReviewCount = submissions.filter((s) => s.status === 'needs_curator_review').length + standalonePendingReviews.length;
   const unconnectedCount = discoveredAgents.filter((a) => !a.connected).length;
   const recommendedRejectReviews = reviews.filter((r) => r.status === 'pending' && isRejectRecommended(r));
+  const recommendedApproveReviews = reviews.filter((r) => r.status === 'pending' && !isRejectRecommended(r));
   const filteredSubmissions = submissions.filter((s) => {
     if (queueFilter === 'needs_review') return s.status === 'needs_curator_review';
     if (queueFilter === 'preparing') return s.status === 'pending_agent' || s.status === 'agent_triaging';
@@ -645,18 +685,38 @@ export default function InboxPage() {
     if (queueFilter === 'done') return s.status === 'approved' || s.status === 'merged' || s.status === 'rejected';
     return true;
   });
+  const visibleStandaloneReviews = (queueFilter === 'needs_review' || queueFilter === 'all') ? standalonePendingReviews : [];
   const rejectableInView = filteredSubmissions.filter((s) => !['approved', 'merged', 'rejected'].includes(s.status));
+  const selectableInViewCount = rejectableInView.length + visibleStandaloneReviews.length;
   const selectedSet = new Set(selectedIds);
-  const allInViewSelected = rejectableInView.length > 0 && rejectableInView.every((s) => selectedSet.has(s.id));
+  const selectedReviewSet = new Set(selectedReviewIds);
+  const totalSelected = selectedIds.length + selectedReviewIds.length;
+  const approvableSelectedCount = selectedReviewIds.filter((rid) => {
+    const r = reviewById.get(rid);
+    return r && r.status === 'pending' && !isRejectRecommended(r);
+  }).length + selectedIds.filter((sid) => {
+    const sub = submissions.find((s) => s.id === sid);
+    const rev = sub?.linkedReviewId ? reviewById.get(sub.linkedReviewId) : null;
+    return rev && rev.status === 'pending' && !isRejectRecommended(rev);
+  }).length;
+  const allInViewSelected = selectableInViewCount > 0
+    && rejectableInView.every((s) => selectedSet.has(s.id))
+    && visibleStandaloneReviews.every((r) => selectedReviewSet.has(r.id));
   const toggleSelect = (subId) => setSelectedIds((prev) => (
     prev.includes(subId) ? prev.filter((id) => id !== subId) : [...prev, subId]
   ));
+  const toggleSelectReview = (revId) => setSelectedReviewIds((prev) => (
+    prev.includes(revId) ? prev.filter((id) => id !== revId) : [...prev, revId]
+  ));
   const toggleSelectAllInView = () => {
+    const viewSubSet = new Set(rejectableInView.map((s) => s.id));
+    const viewRevSet = new Set(visibleStandaloneReviews.map((r) => r.id));
     if (allInViewSelected) {
-      const viewSet = new Set(rejectableInView.map((s) => s.id));
-      setSelectedIds((prev) => prev.filter((id) => !viewSet.has(id)));
+      setSelectedIds((prev) => prev.filter((id) => !viewSubSet.has(id)));
+      setSelectedReviewIds((prev) => prev.filter((id) => !viewRevSet.has(id)));
     } else {
       setSelectedIds((prev) => [...new Set([...prev, ...rejectableInView.map((s) => s.id)])]);
+      setSelectedReviewIds((prev) => [...new Set([...prev, ...visibleStandaloneReviews.map((r) => r.id)])]);
     }
   };
 
@@ -746,46 +806,71 @@ export default function InboxPage() {
             </form>
           )}
 
-          {(rejectableInView.length > 0 || recommendedRejectReviews.length > 0 || selectedIds.length > 0) && (
+          {(selectableInViewCount > 0 || recommendedApproveReviews.length > 0 || recommendedRejectReviews.length > 0 || totalSelected > 0) && (
             <div className="card kd-row" style={{ padding: '10px 14px', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-              <div className="kd-row" style={{ gap: 10 }}>
-                {rejectableInView.length > 0 && (
+              <div className="kd-row" style={{ gap: 10, flexWrap: 'wrap' }}>
+                {selectableInViewCount > 0 && (
                   <label className="kd-row" style={{ gap: 8, cursor: 'pointer', fontSize: '0.86rem', fontWeight: 550 }}>
                     <input
                       type="checkbox"
                       checked={allInViewSelected}
                       onChange={toggleSelectAllInView}
                     />
-                    Select all in view ({rejectableInView.length})
+                    Select all in view ({selectableInViewCount})
                   </label>
                 )}
-                {selectedIds.length > 0 && (
+                {totalSelected > 0 && (
                   <>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-xs"
+                      disabled={busy || approvableSelectedCount === 0}
+                      onClick={() => runBulkApprove({ submissionIds: selectedIds, reviewIds: selectedReviewIds })}
+                    >
+                      Bulk Approve Selected ({approvableSelectedCount})
+                    </button>
                     <button
                       type="button"
                       className="btn btn-danger btn-xs"
                       disabled={busy}
-                      onClick={() => runBulkReject({ submissionIds: selectedIds })}
+                      onClick={() => runBulkReject({ submissionIds: selectedIds, reviewIds: selectedReviewIds })}
                     >
-                      Bulk Reject Selected ({selectedIds.length})
+                      Bulk Reject Selected ({totalSelected})
                     </button>
-                    <button type="button" className="btn btn-ghost btn-xs" disabled={busy} onClick={() => setSelectedIds([])}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-xs"
+                      disabled={busy}
+                      onClick={() => { setSelectedIds([]); setSelectedReviewIds([]); }}
+                    >
                       Clear selection
                     </button>
                   </>
                 )}
               </div>
 
-              {recommendedRejectReviews.length > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-danger btn-xs"
-                  disabled={busy}
-                  onClick={() => runBulkReject({ rejectAllRecommended: true })}
-                >
-                  Reject All Recommended by Curator ({recommendedRejectReviews.length})
-                </button>
-              )}
+              <div className="kd-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                {recommendedApproveReviews.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-xs"
+                    disabled={busy}
+                    onClick={() => runBulkApprove({ approveAllRecommended: true })}
+                  >
+                    Approve All Recommended ({recommendedApproveReviews.length})
+                  </button>
+                )}
+                {recommendedRejectReviews.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-xs"
+                    disabled={busy}
+                    onClick={() => runBulkReject({ rejectAllRecommended: true })}
+                  >
+                    Reject All Recommended by Curator ({recommendedRejectReviews.length})
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -800,6 +885,12 @@ export default function InboxPage() {
                 <div key={rev.id} className="kd-item-card">
                   <div className="kd-row" style={{ justifyContent: 'space-between' }}>
                     <div className="kd-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${rev.title || rev.id}`}
+                        checked={selectedReviewSet.has(rev.id)}
+                        onChange={() => toggleSelectReview(rev.id)}
+                      />
                       <span className="pill pill-busy">Ready for Approval</span>
                       <span className={`pill ${lInfo.pillClass}`}>{lInfo.label}</span>
                       <span className={`pill ${cInfo.pillClass}`}>{cInfo.shortLabel}</span>

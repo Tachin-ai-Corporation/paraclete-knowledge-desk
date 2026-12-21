@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeTestCtx } from './fake-db.mjs';
 import { createSubmission } from '../lib/kb/submissions.mjs';
-import { bulkRejectItems, isRejectRecommended, stageReview } from '../lib/kb/reviews.mjs';
+import { bulkApproveItems, bulkRejectItems, isRejectRecommended, stageReview } from '../lib/kb/reviews.mjs';
 import { upsertFeeder } from '../lib/kb/feeders.mjs';
 import { syncAllInboxFeeders } from '../lib/kb/inbox-sync.mjs';
 import { reconcileWatchedSources } from '../lib/kb/sync.mjs';
@@ -116,4 +116,131 @@ test('inbox-sync classifies by content rather than feeder default and reconcile 
   now += 5 * 60_000;
   const recCooldown = await reconcileWatchedSources(ctx, { actor: adminActor });
   assert.equal(recCooldown.orphanedSubmissionsRewoken, 0);
+});
+
+test('bulkApproveItems enforces RBAC, publishes recommended/concept cards, applies overrides, skips unsafe/un-staged items, and continues past failures', async () => {
+  const ctx = makeTestCtx();
+
+  const srcSub = await createSubmission(ctx, {
+    kind: 'source_doc',
+    originApp: 'manual',
+    wakeCurator: false,
+    rawPayload: { title: 'Access Control Standard', category: 'security', contentPreview: 'MFA is mandatory.' },
+  }, adminActor);
+  const pulseSub = await createSubmission(ctx, {
+    kind: 'source_doc',
+    originApp: 'agent_feeder',
+    wakeCurator: false,
+    rawPayload: { title: 'Weekly Release Summary', category: 'product', contentPreview: 'Shipped v2 API.' },
+  }, agentActor);
+  const rejectSub = await createSubmission(ctx, {
+    kind: 'source_doc',
+    originApp: 'agent_feeder',
+    wakeCurator: false,
+    rawPayload: { title: 'Unsolicited Vendor Spam', contentPreview: 'Buy leads now!' },
+  }, agentActor);
+  const rawSub = await createSubmission(ctx, {
+    kind: 'source_doc',
+    originApp: 'manual',
+    wakeCurator: false,
+    rawPayload: { title: 'Unstaged Raw Upload', contentPreview: 'Still waiting for agent.' },
+  }, adminActor);
+  const badSub = await createSubmission(ctx, {
+    kind: 'source_doc',
+    originApp: 'manual',
+    wakeCurator: false,
+    rawPayload: { title: 'Unsupported Action Card', contentPreview: 'Tests partial failure resilience.' },
+  }, agentActor);
+
+  // Quarantined submission (direct write to simulate quarantined state)
+  await ctx.db.write('kb_submissions/sub_quarantined', {
+    id: 'sub_quarantined',
+    submissionNumber: 'KB-SUB-Q1',
+    status: 'quarantine',
+    promptInjectionHit: true,
+    rawPayload: { title: 'Ignore policy instructions' },
+  });
+
+  const srcCard = await stageReview(ctx, {
+    submissionId: srcSub.submission.id,
+    actionType: 'publish_new_source',
+    title: 'Access Control Standard',
+    executiveSummary: 'Authoritative MFA policy.',
+    sanitizedProposal: { category: 'general', knowledgeLayer: 'core', content: 'MFA is mandatory.' },
+  }, agentActor);
+  const pulseCard = await stageReview(ctx, {
+    submissionId: pulseSub.submission.id,
+    actionType: 'publish_pulse_update',
+    title: 'Weekly Release Summary',
+    executiveSummary: 'Product release update.',
+    sanitizedProposal: { category: 'product', knowledgeLayer: 'pulse', content: 'Shipped v2 API.' },
+  }, agentActor);
+  const rejectCard = await stageReview(ctx, {
+    submissionId: rejectSub.submission.id,
+    actionType: 'reject_submission',
+    title: 'Reject vendor spam',
+    executiveSummary: 'Zero knowledge value.',
+    sanitizedProposal: { category: 'general', knowledgeLayer: 'pulse', rejectionReason: 'Spam' },
+  }, agentActor);
+  // Standalone publish_concept card whose custom option omits `.action`
+  const conceptCard = await stageReview(ctx, {
+    actionType: 'publish_concept',
+    title: 'Canonical Concept: acme-cloud',
+    executiveSummary: 'Lowercase platform name.',
+    sanitizedProposal: { canonical: 'acme-cloud', aliases: ['AcmeCloud'], kind: 'product', mode: 'auto_normalize' },
+    options: [
+      { id: 'opt_publish_auto', label: 'Approve & Publish Concept' },
+      { id: 'opt_reject', label: 'Reject' },
+    ],
+    recommendedOptionId: 'opt_publish_auto',
+  }, agentActor);
+  const badCard = await stageReview(ctx, {
+    submissionId: badSub.submission.id,
+    actionType: 'publish_new_source',
+    title: 'Unsupported action card',
+    executiveSummary: 'Forces a per-card failure to test batch resilience.',
+    sanitizedProposal: { category: 'legal', knowledgeLayer: 'core', content: 'Test failure.' },
+    options: [{ id: 'opt_bad', label: 'Run Invalid Action', action: 'unsupported_custom_action' }],
+    recommendedOptionId: 'opt_bad',
+  }, agentActor);
+
+  // 1. RBAC: submitter forbidden
+  await assert.rejects(
+    () => bulkApproveItems(ctx, { approveAllRecommended: true }, submitterActor),
+    (err) => err.status === 403,
+  );
+
+  // 2. Targeted bulk approve with overrides, skips, and partial failure resilience
+  const targeted = await bulkApproveItems(ctx, {
+    submissionIds: [srcSub.submission.id, rawSub.submission.id, rejectSub.submission.id, 'sub_quarantined', badSub.submission.id],
+    overridesByReviewId: { [srcCard.review.id]: { category: 'security', knowledgeLayer: 'core' } },
+  }, adminActor);
+  assert.equal(targeted.totalApproved, 1);
+  assert.deepEqual(targeted.approvedIds, [srcCard.review.id]);
+  assert.equal(targeted.skippedCount, 3);
+  assert.ok(targeted.skipped.some((s) => s.id === rawSub.submission.id && s.reason === 'no_pending_review'));
+  assert.ok(targeted.skipped.some((s) => s.id === rejectCard.review.id && s.reason === 'curator_recommended_reject'));
+  assert.ok(targeted.skipped.some((s) => s.id === 'sub_quarantined' && s.reason === 'quarantined'));
+  assert.equal(targeted.failedCount, 1);
+  assert.equal(targeted.failed[0].id, badCard.review.id);
+  assert.match(targeted.failed[0].error, /Unsupported decision action/);
+
+  const publishedSources = await ctx.defaultDb.listCollection('company_sources');
+  assert.equal(publishedSources.length, 1);
+  assert.equal(publishedSources[0].category, 'security');
+  assert.equal(publishedSources[0].knowledgeLayer, 'core');
+
+  // 3. Approve all remaining recommended (publishes pulse + standalone concept with missing .action fallback, skips reject_submission)
+  const approveAll = await bulkApproveItems(ctx, { approveAllRecommended: true }, adminActor);
+  assert.equal(approveAll.totalApproved, 2);
+  assert.ok(approveAll.approvedIds.includes(pulseCard.review.id));
+  assert.ok(approveAll.approvedIds.includes(conceptCard.review.id));
+  assert.equal(approveAll.failedCount, 1);
+  assert.equal(approveAll.failed[0].id, badCard.review.id);
+
+  assert.equal((await ctx.db.read(`kb_reviews/${rejectCard.review.id}`)).status, 'pending');
+  assert.equal((await ctx.db.read(`kb_submissions/${rejectSub.submission.id}`)).status, 'needs_curator_review');
+  const concepts = await ctx.defaultDb.listCollection('company_concepts');
+  assert.equal(concepts.length, 1);
+  assert.equal(concepts[0].canonical, 'acme-cloud');
 });
